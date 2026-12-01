@@ -189,8 +189,12 @@ def test_plan_makes_progress_when_goal_is_behind_unknown():
     assert np.hypot(*(last_rc - start_rc)) >= 2.0, "the plan must leave the start cell"
 
 
-def test_plan_makes_progress_when_goal_is_behind_but_finite():
-    """Same degenerate case, but the unreachable goal island is finite."""
+def test_plan_ignores_disconnected_finite_island_behind():
+    """The unknown goal is behind; a finite island also lies behind but elsewhere.
+
+    Guards against retargeting to the globally nearest finite cell instead of a
+    reachable one.
+    """
     pipe = NavigationPipeline(goal_xy=np.array([-2.0, 0.0]), cfg=CFG)
     cost = _corridor_cost(pipe, 0.0, 0.60, 0.15)
     rows, cols = cost.shape
