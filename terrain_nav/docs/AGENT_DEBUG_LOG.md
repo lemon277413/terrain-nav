@@ -99,8 +99,15 @@ Set-Location "D:\SUAT\无人机\越障"
   1. `_seed_under_robot` 切片边界 `reach = max(seed_radius, seed_length)`；
   2. `_make_plan` 目标改投时限定在起点 **4-连通**分量内（4-连通是角规则连通的保守子集）；
   3. A* 查询权重 `PLAN_WEIGHT = 8.0`，并新增 `_plan_reduced_horizon` 作为超时兜底。
-- 新增测试：**无**（诊断脚本 `tools/diag_clearance_hole.py`、`tools/diag_live.py` 为只读工具）
-- 单元测试结果：`pytest terrain_nav/tests -q` → **178 passed**（其中 2 项为本次新增的回归测试）
+- 新增测试：6 项
+  - `test_seed_reaches_seed_length_not_only_seed_radius`
+  - `test_plan_retargets_within_reachable_component`
+  - `test_plan_retargets_when_goal_is_finite_but_disconnected`
+  - `test_plan_marks_partial_when_full_search_times_out`
+  - `test_make_plan_passes_plan_weight`
+  - `test_weight_8_keeps_domain_and_corner_rule`
+- 独立审查：第一轮 **FAIL**（3 项阻断：finite-but-disconnected 未改投、fallback 可能选中起点、缺少回归测试）。已在 `7dcf59b` 修复并补测，第二轮审查进行中。
+- 单元测试结果：`pytest terrain_nav/tests -q` → **182 passed**（其中 6 项为本次新增的回归测试）
 - 集成测试结果：无独立集成测试；以五场景端到端代替
 - 相关场景结果：
   - `obstacle`：**reached=True**，236 步（4.72 s），修复前冻结

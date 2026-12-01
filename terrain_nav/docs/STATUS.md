@@ -2,7 +2,7 @@
 
 ## Verified working
 
-**Core stack — 178 unit tests, all passing (~5 s):**
+**Core stack — 182 unit tests, all passing (~5 s):**
 
 | Layer | Modules |
 |---|---|
@@ -37,12 +37,13 @@
    (0.95 m) never applied. The 0.6–0.8 m blind band stayed unknown and
    disconnected the start from the observed floor.
 2. `_make_plan()` retargeted an unknown goal to the globally nearest free cell,
-   which could be in another connected component. Now restricted to the start's
-   4-connected component.
+   which could be in another connected component. It now retargets whenever the
+   goal is unknown, out of bounds, **or finite but in another 4-connected
+   component**, and marks such plans `partial`.
 3. A* at weight 2 needed 96–242 ms for a 4 m query and missed the 30 ms budget.
    `PLAN_WEIGHT = 8.0` fits; `_plan_reduced_horizon()` remains as a fallback.
 
-Verification: 178 unit tests pass; flat / narrow / obstacle reach the goal.
+Verification: 182 unit tests pass; flat / narrow / obstacle reach the goal.
 
 Planning latency measured with `tools/diag_live.py` (`_make_plan`, wall clock):
 
