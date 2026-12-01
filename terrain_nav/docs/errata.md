@@ -1,0 +1,95 @@
+# Errata — errors found while implementing plan v3
+
+These are corrections to the approved plan document. The code follows the
+corrected versions; the plan text has not been silently changed.
+
+## E1. Kalman posterior variance (plan v3 §7.1)
+
+Plan text:
+
+```
+w = var / (var + var_meas)
+h = w * z_meas + (1 - w) * h
+var = clamp(w * var, ...)          # <-- wrong
+```
+
+With `w` defined as the Kalman gain `K = σ²/(σ² + σ²_meas)`, the posterior
+variance is `(1 - K) · σ²`, not `K · σ²`. Using `w · var` makes the estimate
+*overconfident after the first update and then wrong in the other direction*.
+
+Correct (implemented in `core/mapping/elevation.py`):
+
+```
+k   = var / (var + var_meas)
+h   = (1 - k) * h + k * z_meas
+var = (1 - k) * var
+```
+
+Covered by `tests/test_elevation.py::test_repeated_observations_reduce_variance`.
+
+## E2. Slope across a riser is fictitious (plan v3 §8.2 / §6)
+
+The plan computes slope with a 3×3 least-squares plane fit. A 3×3 window
+straddling a step sees `Δh = 0.08..0.16 m` over `Δx = 0.05 m`, i.e. 58–73°.
+Applied naively, **every step at or above the soft threshold becomes lethal**,
+and the carefully chosen 0.16 m step rating is never reached — the step metric
+is pre-empted by a slope artefact.
+
+Fix (implemented in `core/mapping/traversability.py`):
+
+* A cell is "step-dominated" when `step_rise > step_soft` or `step_drop > drop_soft`.
+* For step-dominated cells the slope term is suppressed; the step metric is the
+  correct descriptor of the local shape.
+* `free` still requires a *real* surface estimate (finite raw slope) so cells
+  with too few valid neighbours are not planned on.
+
+Covered by `tests/test_traversability.py::test_step_below_rating_is_traversable_but_costs_more`.
+
+## E3. Single-miss probability equals the free threshold
+
+One miss yields `p = sigmoid(logit(0.4)) = 0.40` exactly. Defaulting the free
+threshold to `p_free = 0.40` with a strict `<` comparison makes a single miss
+count as *not free*. Default raised to `0.45` in `OccupancyGrid.free_intervals`.
+
+Not a plan error, but a boundary worth recording — it will bite again anywhere
+`p_free` is compared against raw log-odds.
+
+## E5. Sparse elevation makes the slope fit fail everywhere
+
+The plan assumes a dense cloud. With points spaced at 0.10 m on a 0.05 m grid,
+only every other cell is measured, so a 3x3 window has 2-4 valid neighbours and
+`slope_deg` returns NaN almost everywhere. `free` then becomes empty and no plan
+can be made — the failure looks like "A* is broken".
+
+Fix (implemented in `ElevationMap._fill`): cells within `max_gap_fill_cells`
+(default 2) of a real measurement inherit its **height, hit count, timestamp and
+variance**. Inventing a height without inheriting the confidence would have
+created unearned trust.
+
+## E6. Traversability never consulted the 3D occupancy
+
+`Traversability` derives lethality from elevation derivatives only. A wall whose
+surface was never absorbed into the elevation map — or a bar above the ground —
+was invisible to planning. `NavigationPipeline._apply_clearance_to_cost` now
+folds the 3D clearance into the 2D cost, making `clearance < ROBOT_STAND_HEIGHT`
+lethal.
+
+## E7. `map_version` lived on the wrong class
+
+The contract put `map_version` on `TerrainMap`, but the pipeline uses
+`ElevationMap`. Added `map_version` / `bump_map_version()` to `ElevationMap` and
+made the pipeline bump it whenever the **blocked set** changes (lethal OR
+clearance), not only when the lethal set changes.
+
+## E8. MuJoCo cannot open a non-ASCII path on Windows
+
+`MjSpec.from_file` fails with "Error opening file" for this project's Chinese
+path. `adapters/sim_mujoco/model.py` mirrors the assets to
+`%PUBLIC%\terrain_nav_assets` and loads from there. Verified: the same model
+loads from an ASCII path.
+
+## E4. ONNX download can silently produce a 0-byte file
+
+`Invoke-WebRequest` exited 0 and produced a 0-byte file when the connection to
+`raw.githubusercontent.com` dropped. Always verify size and hash
+(`docs/onnx_verification.md`) before trusting the file.

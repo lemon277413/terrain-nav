@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+
+# Runtime output
+runs/
+reports/
+*.npz
+*.csv
+
+# MuJoCo ASCII mirror is generated at runtime (see adapters/sim_mujoco/model.py)
+terrain_nav_assets/

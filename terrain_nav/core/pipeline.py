@@ -1,0 +1,486 @@
+"""End-to-end navigation pipeline: points in, velocity command out.
+
+This is the only place that assembles the layers. Adapters (MuJoCo, DOBOT,
+replay) supply ``(now_ns, pose, points_world)``; everything else is pure.
+
+Order matters:
+
+    points -> occupancy (ray cast) -> elevation (surface) -> traversability
+           -> FSM -> (re)plan -> simplify -> smooth -> follow -> command
+
+Unknown is never planned through: the planning domain is exactly
+``known & free`` from the traversability layer.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from terrain_nav.core.control.motion_link import MotionLink
+from terrain_nav.core.control.path_follower import FollowerConfig, PathFollower
+from terrain_nav.core.mapping.elevation import ElevationMap, ElevationParams
+from terrain_nav.core.mapping.occupancy import LogOddsParams, OccupancyGrid
+from terrain_nav.core.mapping.traversability import Traversability, TraversabilityParams
+from terrain_nav.core.mission.dock import DockConfig, DockOutput, Docking
+from terrain_nav.core.planning.astar import astar
+from terrain_nav.core.planning.footprint import Footprint, FootprintSpec, ground_grid_from_elevation
+from terrain_nav.core.planning.replanner import ReplanConfig, Replanner
+from terrain_nav.core.planning.simplify import simplify_path
+from terrain_nav.core.planning.smooth import smooth_path
+from terrain_nav.core.planning.speed_profile import SpeedParams, v_terrain
+from terrain_nav.core.safety.state_machine import Health, SafetyFSM, State, Thresholds
+from terrain_nav.core.types import CommandExecutionStatus, PathPlan, VelocityCommand
+
+
+@dataclass(frozen=True)
+class PipelineConfig:
+    elev_origin: np.ndarray = field(default_factory=lambda: np.array([-2.0, -2.0]))
+    elev_dims: tuple[int, int] = (240, 240)  # 12 m x 12 m at 0.05 m
+    occ_origin: np.ndarray = field(default_factory=lambda: np.array([-3.0, -3.0, 0.0]))
+    occ_dims: tuple[int, int, int] = (180, 180, 25)  # 18 m x 18 m x 2.5 m at 0.10 m
+    v_max: float = 1.0
+    # A forward camera cannot see the floor directly beneath the robot, so the
+    # start cell is never observed and nothing can be planned. The robot is
+    # physically supported there, so seeding a small patch is justified. This is
+    # an explicit assumption, recorded here and in the runbook.
+    seed_radius: float = 0.55  # must cover the footprint half-diagonal (0.49 m)
+    # The camera's near edge sits at ~0.87 m (camera height 0.49 m, 45 deg down),
+    # leaving a blind strip between the footprint and the first observation. It
+    # is cleared explicitly, bounded to this length. ASSUMPTION: that strip is
+    # flat at the robot's current ground height. A step closer than
+    # `seed_length` is invisible and will be walked into.
+    seed_length: float = 0.95
+    seed_halfwidth: float = 0.30
+
+
+# A plan shorter than this is assumed to be the seeded blind-zone strip, not
+# evidence that the way ahead is known.
+MIN_PLAN_LENGTH = 1.0
+
+
+@dataclass
+class PipelineOutput:
+    state: State
+    command: VelocityCommand | None = None
+    plan: PathPlan | None = None
+    dock: DockOutput | None = None
+    reason: str = ""
+
+
+class NavigationPipeline:
+    def __init__(
+        self,
+        goal_xy: np.ndarray,
+        cfg: PipelineConfig | None = None,
+        *,
+        elevation_params: ElevationParams | None = None,
+        traversability_params: TraversabilityParams | None = None,
+        speed_params: SpeedParams | None = None,
+        follower_cfg: FollowerConfig | None = None,
+        footprint_spec: FootprintSpec | None = None,
+        replan_cfg: ReplanConfig | None = None,
+        fsm_thresholds: Thresholds | None = None,
+        dock_cfg: DockConfig | None = None,
+    ) -> None:
+        self.cfg = cfg or PipelineConfig()
+        self.goal = np.asarray(goal_xy, float)[:2]
+
+        self.elev = ElevationMap(self.cfg.elev_origin, self.cfg.elev_dims, elevation_params or ElevationParams())
+        self.occ = OccupancyGrid(0.10, self.cfg.occ_origin, self.cfg.occ_dims, LogOddsParams())
+        self.trav = Traversability(traversability_params)
+        self.footprint = Footprint(footprint_spec)
+        self.follower = PathFollower(follower_cfg, speed_params)
+        self.replanner = Replanner(replan_cfg)
+        self.fsm = SafetyFSM(fsm_thresholds)
+        self.speed = speed_params or SpeedParams()
+        self.docking = Docking(self.goal, None, dock_cfg)
+
+        self._plan: PathPlan | None = None
+        self._plan_rc: np.ndarray | None = None
+        self._plan_id = 0
+        self._command_id = 0
+        self._clearance: np.ndarray | None = None
+        self._last_lethal: np.ndarray | None = None
+
+    # ------------------------------------------------------------------ #
+
+    def _update_maps(self, points_world: np.ndarray, now_ns: int, sensor_origin: np.ndarray, ground_z: float) -> None:
+        pts = np.atleast_2d(np.asarray(points_world, float))
+        if len(pts) == 0:
+            return
+        # Ray casting is the hot path; bound the work per frame.
+        self.occ.integrate_points(sensor_origin, pts, max_range=8.0, max_points=4000)
+        self.elev.integrate_points(pts, now_ns, robot_ground_z=ground_z)
+
+    def _seed_under_robot(self, pose: np.ndarray, ground_z: float, now_ns: int) -> None:
+        r = self.cfg.seed_radius
+        if r <= 0 or not np.isfinite(ground_z):
+            return
+        e = self.elev
+        res = e.params.resolution
+        i0 = max(0, int(np.floor((pose[0] - r - e.origin[0]) / res)))
+        i1 = min(e.dims[0], int(np.ceil((pose[0] + r - e.origin[0]) / res)) + 1)
+        j0 = max(0, int(np.floor((pose[1] - r - e.origin[1]) / res)))
+        j1 = min(e.dims[1], int(np.ceil((pose[1] + r - e.origin[1]) / res)) + 1)
+        if i0 >= i1 or j0 >= j1:
+            return
+
+        xs = e.origin[0] + (np.arange(i0, i1) + 0.5) * res
+        ys = e.origin[1] + (np.arange(j0, j1) + 0.5) * res
+        X, Y = np.meshgrid(xs, ys, indexing="ij")
+        dx, dy = X - pose[0], Y - pose[1]
+        yaw = float(pose[2]) if len(pose) > 2 else 0.0
+        fwd = dx * np.cos(yaw) + dy * np.sin(yaw)
+        lat = -dx * np.sin(yaw) + dy * np.cos(yaw)
+        inside = (dx * dx + dy * dy <= r * r) | (
+            (fwd >= 0.0) & (fwd <= self.cfg.seed_length) & (np.abs(lat) <= self.cfg.seed_halfwidth)
+        )
+
+        # Cells seen only once are still unconfirmed (hits < min_hits). In the
+        # blind zone they must be seeded too, otherwise a single stray return
+        # permanently blocks the strip between the footprint and the first
+        # confirmed observation.
+        todo = inside & (e.hits[i0:i1, j0:j1] < e.params.min_hits)
+        if not np.any(todo):
+            return
+        e.h[i0:i1, j0:j1][todo] = ground_z
+        e.var[i0:i1, j0:j1][todo] = e.params.var_min
+        e.hits[i0:i1, j0:j1][todo] = e.params.min_hits
+        e.last_update_ns[i0:i1, j0:j1][todo] = now_ns
+        e._initialised[i0:i1, j0:j1][todo] = True
+
+    def _clearance_map(self) -> np.ndarray:
+        ground = ground_grid_from_elevation(
+            self.elev.h,
+            self.elev.origin,
+            self.elev.params.resolution,
+            self.occ.dims[:2],
+            self.occ.origin,
+            self.occ.resolution,
+        )
+        return self.occ.clearance_above(ground)
+
+    def _apply_clearance_to_cost(self, cost: np.ndarray, height: float = 0.60) -> np.ndarray:
+        """Fold the 3D clearance into the 2D cost grid.
+
+        Without this the planner would happily run under a bar or through a wall
+        whose surface was never absorbed into the elevation map.
+        """
+        if self._clearance is None:
+            return cost
+        nx, ny = self.elev.dims
+        res_e = self.elev.params.resolution
+        xs = self.elev.origin[0] + (np.arange(nx) + 0.5) * res_e
+        ys = self.elev.origin[1] + (np.arange(ny) + 0.5) * res_e
+        ix = np.floor((xs - self.occ.origin[0]) / self.occ.resolution).astype(int)
+        iy = np.floor((ys - self.occ.origin[1]) / self.occ.resolution).astype(int)
+        ix_c = np.clip(ix, 0, self.occ.dims[0] - 1)
+        iy_c = np.clip(iy, 0, self.occ.dims[1] - 1)
+        clr = self._clearance[np.ix_(ix_c, iy_c)]
+        blocked = ~np.isfinite(clr) | (clr < height)
+        out = cost.copy()
+        out[blocked] = np.inf
+        return out
+
+    def _world_to_elev_rc(self, xy: np.ndarray) -> np.ndarray:
+        return np.floor((np.atleast_2d(xy) - self.elev.origin) / self.elev.params.resolution).astype(int)
+
+    def _elev_rc_to_world(self, rc: np.ndarray) -> np.ndarray:
+        rc = np.atleast_2d(np.asarray(rc, float))
+        return self.elev.origin + (rc + 0.5) * self.elev.params.resolution
+
+    def _world_to_occ_rc(self, xy: np.ndarray) -> np.ndarray:
+        rc = np.floor((np.atleast_2d(xy) - self.occ.origin[:2]) / self.occ.resolution).astype(int)
+        return rc
+
+    # ------------------------------------------------------------------ #
+
+    def _nearest_frontier(self, free: np.ndarray, start_rc: np.ndarray, goal_rc: np.ndarray) -> np.ndarray | None:
+        """Known-free cell adjacent to anything not free, closest to the goal.
+
+        With a narrow forward camera the map advances only as the robot moves,
+        so exploration must be able to creep to the edge of what is known. That
+        is exactly the "move while mapping" behaviour the standard elevatio
+        mapping stacks rely on (elevation_mapping_cupy accepts a 0.5 m near
+        blind zone as a design premise).
+        """
+        pad = np.zeros((free.shape[0] + 2, free.shape[1] + 2), bool)
+        pad[1:-1, 1:-1] = free
+        not_free = ~pad
+        adj = np.zeros_like(free)
+        adj |= free & not_free[:-2, 1:-1]
+        adj |= free & not_free[2:, 1:-1]
+        adj |= free & not_free[1:-1, :-2]
+        adj |= free & not_free[1:-1, 2:]
+        rr, cc = np.nonzero(adj)
+        if len(rr) == 0:
+            return None
+        # Rank by distance to the ROBOT, not to the goal. Ranking by the goal
+        # picked frontier cells off to the side (y ~ 1.1) that were isolated
+        # islands, and every A* call failed. The frontier immediately ahead is
+        # by construction adjacent to the robot's own patch, hence reachable.
+        d_robot = (rr - start_rc[0]) ** 2 + (cc - start_rc[1]) ** 2
+        d_goal = (rr - goal_rc[0]) ** 2 + (cc - goal_rc[1]) ** 2
+        # Reachability first (near the robot), progress second. Pure
+        # robot-distance drifts sideways; pure goal-distance picks islands.
+        order = np.argsort(d_robot + 0.3 * d_goal)[:8]
+        return [(int(rr[k]), int(cc[k])) for k in order]
+
+    def _make_plan(
+        self,
+        now_ns: int,
+        start_xy: np.ndarray,
+        cost: np.ndarray,
+        target_world: np.ndarray | None = None,
+    ) -> PathPlan | None:
+        start_rc = self._world_to_elev_rc(start_xy)[0]
+        goal_rc = self._world_to_elev_rc(np.asarray(target_world, float) if target_world is not None else self.goal)[0]
+        rows, cols = cost.shape
+
+        if not (0 <= start_rc[0] < rows and 0 <= start_rc[1] < cols):
+            return None
+        if not np.isfinite(cost[start_rc[0], start_rc[1]]):
+            return None
+
+        # The goal is usually outside the observed window (the camera is a
+        # narrow forward cone). Requiring the goal cell itself to be free would
+        # make the robot refuse to move at all. Instead aim at the known-free
+        # cell closest to the goal and let replanning advance it as the map
+        # grows. The plan is marked "partial" so the caller knows.
+        status = "ok"
+        if not (0 <= goal_rc[0] < rows and 0 <= goal_rc[1] < cols) or not np.isfinite(
+            cost[goal_rc[0], goal_rc[1]]
+        ):
+            finite = np.isfinite(cost)
+            if not np.any(finite):
+                return None
+            rr, cc = np.nonzero(finite)
+            d2 = (rr - goal_rc[0]) ** 2 + (cc - goal_rc[1]) ** 2
+            k = int(np.argmin(d2))
+            goal_rc = np.array([rr[k], cc[k]])
+            status = "partial"
+
+        raw = astar(cost, tuple(start_rc), tuple(goal_rc))
+        if raw is None:
+            return None
+
+        rc = np.asarray(raw, float)
+        if len(rc) < 3:
+            # A one- or two-cell "plan" means nothing has been observed. Refusing
+            # it keeps MAP_BUILD from declaring victory on the seeded patch.
+            return None
+        simplified = simplify_path(rc, cost)
+        world = self._elev_rc_to_world(simplified)
+        if len(world) < 2:
+            return None
+        yaws = self._path_yaws(world)
+
+        def validator(candidate_world: np.ndarray) -> bool:
+            if self._clearance is None:
+                return False
+            occ_rc = self._world_to_occ_rc(candidate_world[:, :2])
+            yaw_list = self._path_yaws(candidate_world)
+            return self.footprint.sweep_free(self._clearance, occ_rc, yaw_list, height=0.60)
+
+        smoothed = smooth_path(world, validator, radius=0.20 / self.elev.params.resolution, samples=6)
+        if not validator(smoothed):
+            smoothed = world
+
+        speeds = self._speed_limits(smoothed, cost)
+
+        self._plan_id += 1
+        return PathPlan(
+            stamp_ns=now_ns,
+            plan_id=self._plan_id,
+            map_version=self.elev.map_version,
+            waypoints=smoothed,
+            headings=self._path_yaws(smoothed),
+            speed_limits=speeds,
+            curvature=np.zeros(len(smoothed)),
+            posture=np.zeros(len(smoothed), np.int8),
+            goal_xy=self.goal.copy(),
+            status=status,
+        )
+
+    def _path_yaws(self, path: np.ndarray) -> np.ndarray:
+        p = np.atleast_2d(path)
+        if len(p) < 2:
+            return np.zeros(len(p))
+        d = np.diff(p[:, :2], axis=0)
+        yaw = np.arctan2(d[:, 1], d[:, 0])
+        return np.concatenate([yaw, yaw[-1:]])
+
+    def _speed_limits(self, path: np.ndarray, cost: np.ndarray) -> np.ndarray:
+        rows, cols = cost.shape
+        rc = self._world_to_elev_rc(path[:, :2])
+        speeds = np.full(len(path), self.cfg.v_max)
+        for i, (r, c) in enumerate(rc):
+            if 0 <= r < rows and 0 <= c < cols:
+                cell_cost = cost[r, c]
+                if np.isfinite(cell_cost):
+                    speeds[i] = self.cfg.v_max * float(np.clip(2.0 / max(cell_cost, 1.0), 0.2, 1.0))
+        return speeds
+
+    # ------------------------------------------------------------------ #
+
+    def tick(
+        self,
+        now_ns: int,
+        pose_xyyaw: np.ndarray,
+        points_world: np.ndarray,
+        *,
+        pose_confidence: float = 1.0,
+        sensor_age_s: float = 0.0,
+        dt: float = 0.1,
+        ground_z: float = 0.0,
+    ) -> PipelineOutput:
+        pose = np.asarray(pose_xyyaw, float)
+        sensor_origin = np.array([pose[0], pose[1], ground_z + 0.40])
+
+        self._seed_under_robot(pose, ground_z, now_ns)
+        self._update_maps(points_world, now_ns, sensor_origin, ground_z)
+        result = self.trav.compute(self.elev, now_ns)
+        self._clearance = self._clearance_map()
+
+        cost = self._apply_clearance_to_cost(result.cost)
+
+        # Any change to what is blocked invalidates plans computed on the old map.
+        blocked_now = ~np.isfinite(cost)
+        if self._last_lethal is None or not np.array_equal(self._last_lethal, blocked_now):
+            self.elev.bump_map_version()
+            self._last_lethal = blocked_now.copy()
+
+        health = Health(
+            depth_age_s=sensor_age_s,
+            lidar_age_s=0.0,
+            pose_age_s=sensor_age_s,
+            imu_age_s=0.0,
+            pose_valid=True,
+            pose_confidence=pose_confidence,
+        )
+
+        if self._plan is not None:
+            decision = self.replanner.should_replan(
+                now_ns, self._plan, result.cost, self.elev.map_version, self._plan_rc
+            )
+            if decision.needed:
+                self._plan = None
+
+        if self._plan is None:
+            new_plan = self._make_plan(now_ns, pose[:2], cost)
+            self._plan = new_plan
+            self._plan_rc = None if new_plan is None else self._world_to_elev_rc(new_plan.waypoints[:, :2])
+            if new_plan is not None:
+                self.replanner.note_plan(new_plan)
+
+        # MAP_BUILD must not be satisfied by the seeded strip alone: a plan
+        # shorter than MIN_PLAN_LENGTH means nothing has really been observed.
+        # The same plan is still followed in NAVIGATE, where a short final leg
+        # is exactly what we want.
+        plan_len = 0.0
+        if self._plan is not None and len(self._plan.waypoints) > 1:
+            plan_len = float(
+                np.sum(np.linalg.norm(np.diff(self._plan.waypoints[:, :2], axis=0), axis=1))
+            )
+        health.free_path_available = self._plan is not None and plan_len >= MIN_PLAN_LENGTH
+        health.braking_ok = health.free_path_available
+        health.frontier_available = bool(
+            self._nearest_frontier(
+                np.isfinite(cost), self._world_to_elev_rc(pose[:2])[0], self._world_to_elev_rc(self.goal)[0]
+            )
+        )
+        health.footprint_clear = self._footprint_clear_now(pose)
+
+        state = self.fsm.update(health, dt)
+
+        # Exploration MUST produce motion, otherwise the robot never sees more
+        # than its first frame: no map -> no NAVIGATE -> no motion -> no map.
+        if state is State.EXPLORATION:
+            # The frontier MUST be computed on the same mask the planner uses.
+            # `result.free` and the clearance-filtered `cost` disagree exactly at
+            # the map boundary -- where every frontier lives -- so using
+            # `result.free` here produced frontiers that A* could never reach.
+            goal_rc = self._world_to_elev_rc(self.goal)[0]
+            candidates = (
+                self._nearest_frontier(np.isfinite(cost), self._world_to_elev_rc(pose[:2])[0], goal_rc)
+                or []
+            )
+            explore = None
+            for cand in candidates:
+                frontier_world = self._elev_rc_to_world(np.array(cand))[0]
+                explore = self._make_plan(now_ns, pose[:2], cost, target_world=frontier_world)
+                if explore is not None:
+                    break
+            if explore is None:
+                return PipelineOutput(state=state, reason="no reachable frontier")
+            explore = PathPlan(
+                stamp_ns=explore.stamp_ns, plan_id=explore.plan_id, map_version=explore.map_version,
+                waypoints=explore.waypoints, headings=explore.headings,
+                speed_limits=np.minimum(explore.speed_limits, 0.35),
+                curvature=explore.curvature, posture=explore.posture,
+                goal_xy=explore.goal_xy, status=explore.status,
+            )
+            self._plan = explore
+            self._plan_rc = self._world_to_elev_rc(explore.waypoints[:, :2])
+            follow, cmd = self.follower.compute(
+                explore, pose, result.free, self.elev.origin, self.elev.params.resolution,
+                stamp_ns=now_ns,
+            )
+            if cmd is None:
+                return PipelineOutput(state=state, plan=explore, reason=f"explore: {follow.reason}")
+            self._command_id += 1
+            return PipelineOutput(
+                state=state,
+                command=VelocityCommand(
+                    stamp_ns=now_ns, command_id=self._command_id,
+                    vx=cmd.vx, vy=cmd.vy, wz=cmd.wz,
+                    plan_id=cmd.plan_id, map_version=cmd.map_version,
+                ),
+                plan=explore,
+            )
+
+        if state is not State.NAVIGATE or self._plan is None:
+            return PipelineOutput(state=state, plan=self._plan, reason="no navigation command")
+
+        follow, cmd = self.follower.compute(
+            self._plan, pose, result.free, self.elev.origin, self.elev.params.resolution,
+            stamp_ns=now_ns,
+        )
+        if follow.abort and state is State.NAVIGATE:
+            self.fsm.state = State.REPLAN
+            self._plan = None
+            return PipelineOutput(state=self.fsm.state, reason=follow.reason)
+
+        if cmd is None:
+            # A follower veto is a plan failure, not a "wait and see". Leaving
+            # the plan in place froze the robot at the origin forever.
+            if state is State.NAVIGATE:
+                self.fsm.state = State.REPLAN
+                self._plan = None
+            return PipelineOutput(state=self.fsm.state, plan=None, reason=follow.reason)
+
+        self._command_id += 1
+        cmd = VelocityCommand(
+            stamp_ns=now_ns,
+            command_id=self._command_id,
+            vx=cmd.vx, vy=cmd.vy, wz=cmd.wz,
+            plan_id=cmd.plan_id,
+            map_version=cmd.map_version,
+        )
+        return PipelineOutput(state=state, command=cmd, plan=self._plan)
+
+    def _footprint_clear_now(self, pose: np.ndarray) -> bool:
+        if self._clearance is None:
+            return False
+        rc = self._world_to_occ_rc(pose[:2])[0]
+        return self.footprint.is_free(self._clearance, (int(rc[0]), int(rc[1])), float(pose[2]), height=0.60)
+
+
+def submit(link: MotionLink, output: PipelineOutput) -> CommandExecutionStatus | None:
+    """Hand a pipeline command to the single motion sender."""
+    if output.command is not None:
+        link.submit(output.command)
+        return None
+    return None
