@@ -178,7 +178,12 @@ Set-Location "D:\SUAT\无人机\越障"
 - 但 `distance_to_goal` 长时间停在 2.203 m 不变，同时持续下发 0.41 m/s —— **命令已抵达策略，机体没有前进**。
 - 结论倾向 **H2：运动策略无法通过坡面**（或速度过低/打滑），不是地图或规划问题。
 - 该判断仍属假设：尚未记录实际机体速度与姿态，也未排除"路径终点在坡前"。
-- `stairs` 未诊断，停点 yaw=47°、状态 `replan`，与 slope 未必同因。
+`diag_live --scene stairs --steps 500`：
+
+- 规划调用 207 次失败、196 次成功，末段全部为 `insufficient free run`，`free_ahead=0.3`。
+- 失败的规划样本出现 **`start_finite=False`**：机器人所在格在规划代价场中已是 `inf`（爬上第一级台阶后，自身格被 step/drop 判据或 clearance 判为不可通行），任何 A* 都无法从该格出发。
+- 与 slope 不同因：stairs 是"站在台阶上无法再规划"，slope 是"命令已下发但机体不动"。
+- 该问题涉及 2D 代价场与三维台阶几何的语义冲突，属于架构层面，**本轮不修**（见 `AUTONOMOUS_LOOP.md` §4 Architecture Review 触发条件）。
 
 ### 7. 修复与回归
 
