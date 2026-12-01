@@ -89,6 +89,52 @@ def test_pipeline_never_plans_into_unknown():
             assert np.isfinite(cost[r, c]), "a waypoint landed on an unknown cell"
 
 
+def test_seed_reaches_seed_length_not_only_seed_radius():
+    """The blind strip in front of the camera must be seeded out to seed_length.
+
+    Regression: the slice that bounds the seeded region was sized by
+    seed_radius alone, so the configured seed_length never applied and the
+    unobserved band disconnected the start from the observed floor.
+    """
+    pipe = make_pipeline()
+    pipe._seed_under_robot(np.array([0.0, 0.0, 0.0]), 0.0, now_ns=0)
+    res = pipe.elev.params.resolution
+    min_hits = pipe.elev.params.min_hits
+
+    def hits_at(x: float, y: float) -> int:
+        r, c = pipe.elev.world_to_cell(np.array([[x, y]]))[0]
+        return int(pipe.elev.hits[r, c])
+
+    for x in (0.65, 0.75, 0.85):
+        assert hits_at(x, 0.0) >= min_hits, f"blind-strip cell x={x} was not seeded"
+    assert hits_at(pipe.cfg.seed_length + 0.15, 0.0) == 0, "seed must stop at seed_length"
+
+
+def test_plan_retargets_within_reachable_component():
+    """An unknown goal is retargeted to a cell the robot can actually reach.
+
+    Regression: the nearest finite cell in the whole grid may sit on an island
+    across a blocked band, which makes A* fail and the robot freeze.
+    """
+    pipe = make_pipeline()
+    rows, cols = pipe.elev.dims
+    res = pipe.elev.params.resolution
+    cost = np.full((rows, cols), np.inf, np.float32)
+    rr, cc = np.mgrid[0:rows, 0:cols]
+
+    start = pipe._world_to_elev_rc(np.array([0.0, 0.0]))[0]
+    cost[(rr - start[0]) ** 2 + (cc - start[1]) ** 2 <= (0.40 / res) ** 2] = 1.0
+
+    # An isolated free island right next to the goal, unreachable from start.
+    goal = pipe._world_to_elev_rc(np.array([2.0, 0.0]))[0]
+    cost[(rr - goal[0]) ** 2 + (cc - goal[1]) ** 2 <= (0.05 / res) ** 2] = 1.0
+
+    plan = pipe._make_plan(0, np.array([0.0, 0.0]), cost)
+    assert plan is not None, "retargeting produced no plan at all"
+    d = np.linalg.norm(plan.waypoints[:, :2], axis=1)
+    assert float(d.max()) <= 0.45, "the plan reached for the unreachable island"
+
+
 def test_map_version_changes_when_lethal_changes():
     pipe = make_pipeline()
     run_ticks(pipe, floor_points(), steps=6)
