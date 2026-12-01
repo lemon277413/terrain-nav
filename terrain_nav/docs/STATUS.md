@@ -1,4 +1,4 @@
-# Status — 2026-12-01
+# Status — 2026-12-02
 
 ## Verified working
 
@@ -17,60 +17,42 @@
 **MuJoCo adapter:**
 - Official `dobot_quad.xml` + meshes load; 12 actuators; joint order == training order.
 - Camera verified 6/6 (axes, pitch, no self-occlusion, plausible depth).
-- Depth is **z-depth**, not radial (1.79 m at the principal row vs 7.07 m if radial).
+- Depth is **z-depth**, not radial.
 - Official `policy_1.onnx` drives the robot; stands at z≈0.395 m, tilt <2.6°.
-  Velocity tracking: 0.5→0.40, 0.8→0.70 m/s. **Below 0.30 m/s it does not walk.**
+- Velocity tracking: 0.5→0.40, 0.8→0.70 m/s. **Below 0.30 m/s it does not walk.**
 
-**Closed loop in the flat scene — WORKS:**
-```
-step 0  calibrate
-step 2  map_build
-step 9  navigate            cmd=1.0
-step 244 reached=True  final (3.756, 0.005)  sim 4.88 s
-```
+## Scene results (run_sim, 500 steps, default parameters)
 
-## Not working
+| Scene | Result | Steps | Notes |
+|---|---|---|---|
+| flat | **reached** | 235 | no regression after the 2026-12-02 fixes |
+| narrow | **reached** | 297 | was frozen mid-session; fixed by `PLAN_WEIGHT=8` |
+| obstacle | **reached** | 236 | was frozen at the start; root cause chain in `AGENT_DEBUG_LOG.md` §6c |
+| slope | not reached | — | stops at x≈1.31 m; `diag_live` shows commands are issued (0.41 m/s) but the body does not advance |
+| stairs | not reached | — | stops at x≈1.26 m, yaw≈47°, FSM in `replan` |
 
-Four of five scenes fail at the origin:
+## 2026-12-02 fixes (all in `core/pipeline.py`)
 
-| Scene | Result |
-|---|---|
-| flat | **reached** |
-| slope | stop_safe, pose never changed |
-| stairs | stop_safe, pose never changed |
-| narrow | stop_safe, pose never changed |
-| obstacle | stays navigate, pose never changed |
+1. `_seed_under_robot()` sized its slice with `seed_radius` only; `seed_length`
+   (0.95 m) never applied. The 0.6–0.8 m blind band stayed unknown and
+   disconnected the start from the observed floor.
+2. `_make_plan()` retargeted an unknown goal to the globally nearest free cell,
+   which could be in another connected component. Now restricted to the start's
+   4-connected component.
+3. A* at weight 2 needed 96–242 ms for a 4 m query and missed the 30 ms budget.
+   `PLAN_WEIGHT = 8.0` fits; `_plan_reduced_horizon()` remains as a fallback.
 
-All four share a symptom: the plan never becomes long enough (or never
-materialises) while the robot is still inside the seeded blind zone. The flat
-scene escapes it because the floor returns clean returns all the way to 5.35 m;
-the others put a feature at x = 1.5 m whose edges may be generating lethal cells
-inside the near field.
+Verification: 176 unit tests pass; flat / narrow / obstacle reach the goal.
 
-Measured facts (20-tick diagnostics):
+## Not working / open
 
-* The **point cloud is correct in every scene**: x ∈ [0.85, 5.35], z ∈ [0, 0.55]
-  for the slope and [0, 0.61] for the narrow corridor. The depth image is 100 %
-  valid in all four scenes.
-* For slope and narrow, the **elevation map only holds the seeded patch**
-  (542 cells), i.e. nothing past x ≈ 0.9 m is initialised even though thousands
-  of points land there.
-* For stairs the map fills out to x = 1.5 m (3938 free cells), so planning data
-  exists but MAP_BUILD still never succeeds.
-* `known=False` at x = 0.9 for both slope and narrow — this is an elevation
-  initialisation problem, not a planning problem.
-
-Ruled out: the elevation gate rejecting uphill cells (removing the gate on
-first observation changed nothing and broke a test — reverted).
-
-Next things to instrument, in order:
-1. Count, per tick, how many points are in-bounds vs out-of-bounds for the
-   elevation grid. The grid is y ∈ [−3, 3] while the cloud spans y ∈ [±3.76], and
-   the near-field returns are sparse.
-2. `_fill`'s nearest-neighbour rescue only spans 2 cells; on a slope the
-   observed cells may be isolated enough that `known_mask` stays false.
-3. For stairs, check `MIN_PLAN_LENGTH` against the actual plan length — the
-   planning data exists, so the failure is in the gate, not the map.
+* `slope`: commands reach the policy but the robot does not climb — a locomotion
+  capability question, not (currently) a mapping/planning one.
+* `stairs`: stops with a 47° yaw; not yet diagnosed.
+* Footprint validation does not reject an unsafe A* path: `_make_plan` falls
+  back to the unsmoothed path when smoothing fails.
+* No real-robot behaviour has been tested; every hardware parameter remains
+  `[待实测]`.
 
 ## Environment notes
 
@@ -81,6 +63,6 @@ Next things to instrument, in order:
 
 ## Honest summary
 
-The flat-ground closed loop is real and reproducible. Terrain scenes are not yet
-working. No real-robot behaviour has been tested; every hardware parameter
-remains `[待实测]`.
+Three of five scenes now reach the goal end-to-end. `slope` and `stairs` remain
+open and are tracked as a separate issue in `AGENT_DEBUG_LOG.md`. Unit tests
+passing is not end-to-end evidence; the table above is.
