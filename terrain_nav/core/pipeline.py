@@ -1,4 +1,4 @@
-"""End-to-end navigation pipeline: points in, velocity command out.
+﻿"""End-to-end navigation pipeline: points in, velocity command out.
 
 This is the only place that assembles the layers. Adapters (MuJoCo, DOBOT,
 replay) supply ``(now_ns, pose, points_world)``; everything else is pure.
@@ -64,6 +64,12 @@ MIN_PLAN_LENGTH = 1.0
 # conservative subset of A*'s corner-rule connectivity, so every cell inside
 # the robot's component is guaranteed to be plannable.
 _FOUR_CONNECTED = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], bool)
+
+# Heuristic weight for the planning queries issued here. Measured on the narrow
+# scene (4 m corridor, 200x120 grid): w=2 needs 96-237 ms per query and misses
+# the 30 ms budget, w=8 succeeds. This only trades path optimality for latency;
+# the cost field, lethal mask and corner rule are unchanged.
+PLAN_WEIGHT = 8.0
 
 
 @dataclass
@@ -223,7 +229,7 @@ class NavigationPipeline:
         d2 = (rr - goal_rc[0]) ** 2 + (cc - goal_rc[1]) ** 2
         k = int(np.argmin(d2))
         target = (int(rr[k]), int(cc[k]))
-        return astar(cost, tuple(int(v) for v in start_rc), target)
+        return astar(cost, tuple(int(v) for v in start_rc), target, weight=PLAN_WEIGHT)
 
     def _world_to_elev_rc(self, xy: np.ndarray) -> np.ndarray:
         return np.floor((np.atleast_2d(xy) - self.elev.origin) / self.elev.params.resolution).astype(int)
@@ -313,7 +319,7 @@ class NavigationPipeline:
             goal_rc = np.array([rr[k], cc[k]])
             status = "partial"
 
-        raw = astar(cost, tuple(start_rc), tuple(goal_rc))
+        raw = astar(cost, tuple(start_rc), tuple(goal_rc), weight=PLAN_WEIGHT)
         if raw is None:
             # A full-horizon search over a 200x120 grid with a noisy cost
             # field does not fit the 30 ms budget (evidence: diag_live shows

@@ -25,6 +25,14 @@ from terrain_nav.core.planning.footprint import FootprintSpec  # noqa: E402
 from terrain_nav.sim.run_sim import CAMERA_T, PIPE_CFG, robot_pose  # noqa: E402
 
 
+def _time_it(fn) -> float:
+    import time as _t
+
+    t0 = _t.perf_counter()
+    fn()
+    return round(_t.perf_counter() - t0, 4)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--scene", default="obstacle")
@@ -78,7 +86,7 @@ def main() -> int:
     def make_plan(now_ns, start_xy, cost, target_world=None):
         p = orig_plan(now_ns, start_xy, cost, target_world)
         plans[("ok" if p is not None else "fail", 0 if p is None else len(p.waypoints))] += 1
-        if p is None and len(fail_detail) < 5:
+        if p is None and len(fail_detail) < 2:
             from scipy.ndimage import label
 
             start_rc = pipe._world_to_elev_rc(start_xy)[0]
@@ -116,6 +124,34 @@ def main() -> int:
                     astar_slow=(
                         "ok"
                         if _astar(cost, tuple(int(v) for v in start_rc), chosen, timeout_s=5.0)
+                        is not None
+                        else "fail"
+                    ),
+                    reduced_horizon=(
+                        "ok"
+                        if pipe._plan_reduced_horizon(cost, start_rc, np.array(chosen)) is not None
+                        else "fail"
+                    ),
+                    full_time_s=_time_it(
+                        lambda: _astar(
+                            cost, tuple(int(v) for v in start_rc), chosen, timeout_s=30.0
+                        )
+                    ),
+                    w4=(
+                        "ok"
+                        if _astar(cost, tuple(int(v) for v in start_rc), chosen, weight=4.0)
+                        is not None
+                        else "fail"
+                    ),
+                    w8=(
+                        "ok"
+                        if _astar(cost, tuple(int(v) for v in start_rc), chosen, weight=8.0)
+                        is not None
+                        else "fail"
+                    ),
+                    w16=(
+                        "ok"
+                        if _astar(cost, tuple(int(v) for v in start_rc), chosen, weight=16.0)
                         is not None
                         else "fail"
                     ),
