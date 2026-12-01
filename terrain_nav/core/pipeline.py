@@ -17,6 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
+from scipy import ndimage
 
 from terrain_nav.core.control.motion_link import MotionLink
 from terrain_nav.core.control.path_follower import FollowerConfig, PathFollower
@@ -58,6 +59,11 @@ class PipelineConfig:
 # A plan shorter than this is assumed to be the seeded blind-zone strip, not
 # evidence that the way ahead is known.
 MIN_PLAN_LENGTH = 1.0
+
+# Connectivity used when retargeting an unreachable goal: 4-connected is a
+# conservative subset of A*'s corner-rule connectivity, so every cell inside
+# the robot's component is guaranteed to be plannable.
+_FOUR_CONNECTED = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], bool)
 
 
 @dataclass
@@ -120,10 +126,16 @@ class NavigationPipeline:
             return
         e = self.elev
         res = e.params.resolution
-        i0 = max(0, int(np.floor((pose[0] - r - e.origin[0]) / res)))
-        i1 = min(e.dims[0], int(np.ceil((pose[0] + r - e.origin[0]) / res)) + 1)
-        j0 = max(0, int(np.floor((pose[1] - r - e.origin[1]) / res)))
-        j1 = min(e.dims[1], int(np.ceil((pose[1] + r - e.origin[1]) / res)) + 1)
+        # The seeded region is a disc of `seed_radius` PLUS a forward rectangle
+        # of `seed_length`. The slice must be sized by the larger of the two,
+        # otherwise the rectangle beyond `seed_radius` is clipped and the blind
+        # strip between the footprint and the first camera return stays unknown
+        # -- which disconnects the start region from the observed floor.
+        reach = max(r, float(self.cfg.seed_length))
+        i0 = max(0, int(np.floor((pose[0] - reach - e.origin[0]) / res)))
+        i1 = min(e.dims[0], int(np.ceil((pose[0] + reach - e.origin[0]) / res)) + 1)
+        j0 = max(0, int(np.floor((pose[1] - reach - e.origin[1]) / res)))
+        j1 = min(e.dims[1], int(np.ceil((pose[1] + reach - e.origin[1]) / res)) + 1)
         if i0 >= i1 or j0 >= j1:
             return
 
@@ -183,6 +195,35 @@ class NavigationPipeline:
         out = cost.copy()
         out[blocked] = np.inf
         return out
+
+    def _plan_reduced_horizon(
+        self,
+        cost: np.ndarray,
+        start_rc: np.ndarray,
+        goal_rc: np.ndarray,
+        horizon_m: float = 2.0,
+    ) -> list[tuple[int, int]] | None:
+        """Plan to the reachable cell within ``horizon_m`` that is closest to the goal.
+
+        Used only when the full-horizon A* exhausts its time budget. The cell is
+        taken from the start's 4-connected component, so it is always plannable
+        under A*'s corner rule.
+        """
+        finite = np.isfinite(cost)
+        lab, _ = ndimage.label(finite, structure=_FOUR_CONNECTED)
+        comp = lab == lab[int(start_rc[0]), int(start_rc[1])]
+        if not np.any(comp):
+            return None
+        rr, cc = np.nonzero(comp)
+        res = self.elev.params.resolution
+        near = np.hypot(rr - start_rc[0], cc - start_rc[1]) * res <= horizon_m
+        if not np.any(near):
+            return None
+        rr, cc = rr[near], cc[near]
+        d2 = (rr - goal_rc[0]) ** 2 + (cc - goal_rc[1]) ** 2
+        k = int(np.argmin(d2))
+        target = (int(rr[k]), int(cc[k]))
+        return astar(cost, tuple(int(v) for v in start_rc), target)
 
     def _world_to_elev_rc(self, xy: np.ndarray) -> np.ndarray:
         return np.floor((np.atleast_2d(xy) - self.elev.origin) / self.elev.params.resolution).astype(int)
@@ -253,16 +294,32 @@ class NavigationPipeline:
         if not (0 <= goal_rc[0] < rows and 0 <= goal_rc[1] < cols) or not np.isfinite(
             cost[goal_rc[0], goal_rc[1]]
         ):
+            # Retarget to the known-free cell closest to the goal that is
+            # actually reachable from the robot. Using the globally nearest
+            # free cell picks islands across a blocked band; A* then fails and
+            # no command is ever issued. The 4-connected component is a
+            # conservative subset of the corner-rule connectivity used by A*,
+            # so any cell inside it is guaranteed reachable.
             finite = np.isfinite(cost)
             if not np.any(finite):
                 return None
-            rr, cc = np.nonzero(finite)
+            lab, _ = ndimage.label(finite, structure=_FOUR_CONNECTED)
+            comp = lab == lab[int(start_rc[0]), int(start_rc[1])]
+            rr, cc = np.nonzero(comp)
+            if rr.size == 0:
+                return None
             d2 = (rr - goal_rc[0]) ** 2 + (cc - goal_rc[1]) ** 2
             k = int(np.argmin(d2))
             goal_rc = np.array([rr[k], cc[k]])
             status = "partial"
 
         raw = astar(cost, tuple(start_rc), tuple(goal_rc))
+        if raw is None:
+            # A full-horizon search over a 200x120 grid with a noisy cost
+            # field does not fit the 30 ms budget (evidence: diag_live shows
+            # the same query succeeds with a 5 s budget). A shorter plan is
+            # sufficient because the pipeline replans every tick anyway.
+            raw = self._plan_reduced_horizon(cost, start_rc, goal_rc)
         if raw is None:
             return None
 
