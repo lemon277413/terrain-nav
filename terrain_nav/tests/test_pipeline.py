@@ -135,6 +135,72 @@ def test_plan_retargets_within_reachable_component():
     assert float(d.max()) <= 0.45, "the plan reached for the unreachable island"
 
 
+def _disc_cost(pipe: NavigationPipeline, radius_m: float = 0.40) -> np.ndarray:
+    rows, cols = pipe.elev.dims
+    res = pipe.elev.params.resolution
+    cost = np.full((rows, cols), np.inf, np.float32)
+    rr, cc = np.mgrid[0:rows, 0:cols]
+    start = pipe._world_to_elev_rc(np.array([0.0, 0.0]))[0]
+    cost[(rr - start[0]) ** 2 + (cc - start[1]) ** 2 <= (radius_m / res) ** 2] = 1.0
+    return cost
+
+
+def test_plan_retargets_when_goal_is_finite_but_disconnected():
+    """A finite goal on another island is as unreachable as an unknown one.
+
+    Regression: gating the retarget on `finite(goal)` only sent this case to the
+    shortened fallback while still reporting status="ok".
+    """
+    pipe = make_pipeline()
+    cost = _disc_cost(pipe)
+    rows, cols = cost.shape
+    res = pipe.elev.params.resolution
+    rr, cc = np.mgrid[0:rows, 0:cols]
+    goal = pipe._world_to_elev_rc(np.array([2.0, 0.0]))[0]
+    cost[(rr - goal[0]) ** 2 + (cc - goal[1]) ** 2 <= (0.05 / res) ** 2] = 1.0
+    assert np.isfinite(cost[goal[0], goal[1]]), "precondition: the goal itself is free"
+
+    plan = pipe._make_plan(0, np.array([0.0, 0.0]), cost)
+    assert plan is not None
+    assert plan.status == "partial", "a retargeted plan must not claim to reach the goal"
+    assert float(np.linalg.norm(plan.waypoints[:, :2], axis=1).max()) <= 0.45
+
+
+def test_plan_marks_partial_when_full_search_times_out(monkeypatch):
+    """When A* exhausts its budget, the shortened plan must be marked partial."""
+    import terrain_nav.core.pipeline as pl
+
+    real = pl.astar
+    calls = {"n": 0}
+
+    def first_none(cost, start, goal, **kw):
+        calls["n"] += 1
+        return None if calls["n"] == 1 else real(cost, start, goal, **kw)
+
+    monkeypatch.setattr(pl, "astar", first_none)
+    pipe = make_pipeline()
+    plan = pipe._make_plan(0, np.array([0.0, 0.0]), _disc_cost(pipe))
+    assert calls["n"] >= 2, "the reduced-horizon fallback was not exercised"
+    assert plan is not None
+    assert plan.status == "partial"
+
+
+def test_make_plan_passes_plan_weight(monkeypatch):
+    import terrain_nav.core.pipeline as pl
+
+    seen: list[float] = []
+    real = pl.astar
+
+    def spy(cost, start, goal, **kw):
+        seen.append(kw.get("weight"))
+        return real(cost, start, goal, **kw)
+
+    monkeypatch.setattr(pl, "astar", spy)
+    pipe = make_pipeline()
+    assert pipe._make_plan(0, np.array([0.0, 0.0]), _disc_cost(pipe)) is not None
+    assert seen and all(w == pl.PLAN_WEIGHT for w in seen)
+
+
 def test_map_version_changes_when_lethal_changes():
     pipe = make_pipeline()
     run_ticks(pipe, floor_points(), steps=6)

@@ -221,8 +221,12 @@ class NavigationPipeline:
         if not np.any(comp):
             return None
         rr, cc = np.nonzero(comp)
-        res = self.elev.params.resolution
-        near = np.hypot(rr - start_rc[0], cc - start_rc[1]) * res <= horizon_m
+        dist_cells = np.hypot(rr - start_rc[0], cc - start_rc[1])
+        # Exclude the start cell itself: if the goal lies behind the reachable
+        # region, the nearest component cell is the start, and a one-cell path
+        # would be discarded downstream -- silently producing no plan even
+        # though many cells are reachable. Require a minimum progress.
+        near = (dist_cells * self.elev.params.resolution <= horizon_m) & (dist_cells >= 2.0)
         if not np.any(near):
             return None
         rr, cc = rr[near], cc[near]
@@ -291,26 +295,30 @@ class NavigationPipeline:
         if not np.isfinite(cost[start_rc[0], start_rc[1]]):
             return None
 
-        # The goal is usually outside the observed window (the camera is a
-        # narrow forward cone). Requiring the goal cell itself to be free would
-        # make the robot refuse to move at all. Instead aim at the known-free
-        # cell closest to the goal and let replanning advance it as the map
-        # grows. The plan is marked "partial" so the caller knows.
+        # The goal is usually outside the observed window or behind a blocked
+        # band. Requiring the goal cell itself to be free and reachable would
+        # make the robot refuse to move at all. Instead aim at the reachable
+        # known-free cell closest to the goal and let replanning advance it as
+        # the map grows. The plan is marked "partial" so the caller knows.
+        finite = np.isfinite(cost)
+        if not np.any(finite):
+            return None
+        # One labelling pass serves both the unreachable-goal retarget and the
+        # reduced-horizon fallback below.
+        lab, _ = ndimage.label(finite, structure=_FOUR_CONNECTED)
+        sid = lab[int(start_rc[0]), int(start_rc[1])]
+        goal_in_bounds = 0 <= goal_rc[0] < rows and 0 <= goal_rc[1] < cols
+        # A finite goal in another component is just as unreachable as an
+        # unknown one; gating only on `finite(goal)` used to send that case to
+        # the shortened fallback while still reporting status="ok".
+        goal_reachable = bool(
+            goal_in_bounds
+            and finite[goal_rc[0], goal_rc[1]]
+            and lab[int(goal_rc[0]), int(goal_rc[1])] == sid
+        )
         status = "ok"
-        if not (0 <= goal_rc[0] < rows and 0 <= goal_rc[1] < cols) or not np.isfinite(
-            cost[goal_rc[0], goal_rc[1]]
-        ):
-            # Retarget to the known-free cell closest to the goal that is
-            # actually reachable from the robot. Using the globally nearest
-            # free cell picks islands across a blocked band; A* then fails and
-            # no command is ever issued. The 4-connected component is a
-            # conservative subset of the corner-rule connectivity used by A*,
-            # so any cell inside it is guaranteed reachable.
-            finite = np.isfinite(cost)
-            if not np.any(finite):
-                return None
-            lab, _ = ndimage.label(finite, structure=_FOUR_CONNECTED)
-            comp = lab == lab[int(start_rc[0]), int(start_rc[1])]
+        if not goal_reachable:
+            comp = lab == sid
             rr, cc = np.nonzero(comp)
             if rr.size == 0:
                 return None
@@ -326,6 +334,8 @@ class NavigationPipeline:
             # the same query succeeds with a 5 s budget). A shorter plan is
             # sufficient because the pipeline replans every tick anyway.
             raw = self._plan_reduced_horizon(cost, start_rc, goal_rc)
+            if raw is not None:
+                status = "partial"
         if raw is None:
             return None
 

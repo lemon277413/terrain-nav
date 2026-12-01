@@ -78,6 +78,19 @@ def test_path_is_contiguous():
         assert max(abs(r1 - r0), abs(c1 - c0)) == 1
 
 
+def test_weight_8_keeps_domain_and_corner_rule():
+    """The pipeline plans at weight 8; safety semantics must not depend on it."""
+    g = grid_with([(1, 0), (0, 1)], rows=3, cols=3)
+    assert astar(g, (0, 0), (1, 1), weight=8.0) is None, "corner cut must stay forbidden"
+
+    g2 = grid_with([(r, 3) for r in range(0, 7)], rows=10, cols=10)  # gap at rows 7-9
+    path = astar(g2, (0, 0), (0, 9), weight=8.0)
+    assert path is not None
+    assert all(g2[r, c] < INF for r, c in path)
+    for (r0, c0), (r1, c1) in zip(path, path[1:]):
+        assert max(abs(r1 - r0), abs(c1 - c0)) == 1
+
+
 def test_timeout_is_respected_on_large_grid():
     rng = np.random.default_rng(0)
     g = rng.uniform(1.0, 2.0, size=(400, 400))
