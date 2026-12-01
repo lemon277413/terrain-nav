@@ -2,7 +2,7 @@
 
 ## Verified working
 
-**Core stack — 182 unit tests, all passing (~5 s):**
+**Core stack — 184 unit tests, all passing (~5 s):**
 
 | Layer | Modules |
 |---|---|
@@ -43,14 +43,16 @@
 3. A* at weight 2 needed 96–242 ms for a 4 m query and missed the 30 ms budget.
    `PLAN_WEIGHT = 8.0` fits; `_plan_reduced_horizon()` remains as a fallback.
 
-Verification: 182 unit tests pass; flat / narrow / obstacle reach the goal.
+Verification: 184 unit tests pass; flat / narrow / obstacle reach the goal.
 
 Planning latency measured with `tools/diag_live.py` (`_make_plan`, wall clock):
 
 | Scene | p50 | p95 | max | n |
 |---|---|---|---|---|
-| obstacle | 3.1 ms | 5.4 ms | 45.1 ms | 236 |
-| narrow | 3.3 ms | 5.3 ms | 18.6 ms | 297 |
+| obstacle | 3.1 ms | 5.3 ms | 44.3 ms | 236 |
+| narrow | 2.5 ms | 4.9 ms | 17.7 ms | 297 |
+
+(Measured after the component-labelling change in `e902372`.)
 
 The 30 ms design target holds at p95; the single 45 ms outlier is above it and
 is not claimed as met.

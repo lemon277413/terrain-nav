@@ -106,8 +106,11 @@ Set-Location "D:\SUAT\无人机\越障"
   - `test_plan_marks_partial_when_full_search_times_out`
   - `test_make_plan_passes_plan_weight`
   - `test_weight_8_keeps_domain_and_corner_rule`
-- 独立审查：第一轮 **FAIL**（3 项阻断：finite-but-disconnected 未改投、fallback 可能选中起点、缺少回归测试）。已在 `7dcf59b` 修复并补测，第二轮审查进行中。
-- 单元测试结果：`pytest terrain_nav/tests -q` → **182 passed**（其中 6 项为本次新增的回归测试）
+- 独立审查：
+  - 第一轮 **FAIL**（3 项阻断：finite-but-disconnected 未改投、fallback 可能选中起点、缺少回归测试）→ `7dcf59b` 修复并补测
+  - 第二轮 **FAIL**（阻断：改投分支本身仍可能选中起点，产生 1 格路径后被丢弃）→ `e902372` 在改投候选集中同样排除起点邻域，并补 2 项"目标在后方"测试
+  - 第三轮审查进行中
+- 单元测试结果：`pytest terrain_nav/tests -q` → **184 passed**（其中 8 项为本次新增的回归测试）
 - 集成测试结果：无独立集成测试；以五场景端到端代替
 - 相关场景结果：
   - `obstacle`：**reached=True**，236 步（4.72 s），修复前冻结

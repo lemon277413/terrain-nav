@@ -67,8 +67,11 @@ _FOUR_CONNECTED = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], bool)
 
 # Heuristic weight for the planning queries issued here. Measured on the narrow
 # scene (4 m corridor, 200x120 grid): w=2 needs 96-237 ms per query and misses
-# the 30 ms budget, w=8 succeeds. This only trades path optimality for latency;
-# the cost field, lethal mask and corner rule are unchanged.
+# the 30 ms budget, w=8 succeeds. A high weight is grossly inadmissible: it can
+# prefer a higher-cost (and therefore less conservative) route when a cheaper
+# one exists. The cost field, lethal mask and diagonal corner rule still apply
+# unchanged, so the path never leaves the planning domain; only optimality and
+# the preference for low-cost cells are traded for latency.
 PLAN_WEIGHT = 8.0
 
 
