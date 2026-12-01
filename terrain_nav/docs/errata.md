@@ -88,6 +88,34 @@ path. `adapters/sim_mujoco/model.py` mirrors the assets to
 `%PUBLIC%\terrain_nav_assets` and loads from there. Verified: the same model
 loads from an ASCII path.
 
+## E9. The seed slice was sized by `seed_radius`, so `seed_length` never applied
+
+`_seed_under_robot` marks the forward blind strip (`seed_length`, 0.95 m) as
+known because a forward camera cannot see the floor closer than ~0.87 m. The
+array slice that bounds the loop was computed from `seed_radius` (0.55 m) only,
+so the rectangle beyond 0.55 m was clipped away without any error. The result
+was a 5-cell `unknown` band (x ≈ 0.60–0.80 m) that disconnected the start
+region from the observed floor: A* failed from every frontier, no plan was
+produced, and the robot froze at the origin.
+
+Fix (implemented in `core/pipeline.py`): the slice is sized by
+`max(seed_radius, seed_length)`. Measured on `obstacle`: connected component of
+the robot 526 → 5146 cells, max reachable x +0.68 → +5.38 m.
+
+Covered by `tests/test_pipeline.py::test_seed_reaches_seed_length_not_only_seed_radius`.
+
+## E10. A 4 m plan did not fit the 30 ms A* budget
+
+At `weight=2` a 4 m query over the 200×120 grid needed 96–242 ms (measured), so
+`astar` returned `None` on its timeout; the pipeline then issued no command for
+that tick. Weight 4 was marginal; weight 8 succeeded in every sampled query. The
+weight only trades path optimality — the cost field, lethal mask and diagonal
+corner rule are unchanged. `_plan_reduced_horizon` remains as a fallback when a
+query still exhausts the budget.
+
+Covered by the existing `tests/test_astar.py` contract (unreachable and
+corner-rule cases still return `None`).
+
 ## E4. ONNX download can silently produce a 0-byte file
 
 `Invoke-WebRequest` exited 0 and produced a 0-byte file when the connection to
