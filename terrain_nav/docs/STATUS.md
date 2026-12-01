@@ -2,7 +2,7 @@
 
 ## Verified working
 
-**Core stack — 176 unit tests, all passing (~5 s):**
+**Core stack — 178 unit tests, all passing (~5 s):**
 
 | Layer | Modules |
 |---|---|
@@ -42,7 +42,7 @@
 3. A* at weight 2 needed 96–242 ms for a 4 m query and missed the 30 ms budget.
    `PLAN_WEIGHT = 8.0` fits; `_plan_reduced_horizon()` remains as a fallback.
 
-Verification: 176 unit tests pass; flat / narrow / obstacle reach the goal.
+Verification: 178 unit tests pass; flat / narrow / obstacle reach the goal.
 
 ## Not working / open
 

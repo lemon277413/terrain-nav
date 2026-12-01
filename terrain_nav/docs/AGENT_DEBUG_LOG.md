@@ -100,7 +100,7 @@ Set-Location "D:\SUAT\无人机\越障"
   2. `_make_plan` 目标改投时限定在起点 **4-连通**分量内（4-连通是角规则连通的保守子集）；
   3. A* 查询权重 `PLAN_WEIGHT = 8.0`，并新增 `_plan_reduced_horizon` 作为超时兜底。
 - 新增测试：**无**（诊断脚本 `tools/diag_clearance_hole.py`、`tools/diag_live.py` 为只读工具）
-- 单元测试结果：`pytest terrain_nav/tests -q` → **176 passed**（修改前后一致）
+- 单元测试结果：`pytest terrain_nav/tests -q` → **178 passed**（其中 2 项为本次新增的回归测试）
 - 集成测试结果：无独立集成测试；以五场景端到端代替
 - 相关场景结果：
   - `obstacle`：**reached=True**，236 步（4.72 s），修复前冻结
