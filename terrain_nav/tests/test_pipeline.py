@@ -166,15 +166,59 @@ def test_plan_retargets_when_goal_is_finite_but_disconnected():
     assert float(np.linalg.norm(plan.waypoints[:, :2], axis=1).max()) <= 0.45
 
 
+def _corridor_cost(pipe: NavigationPipeline, x0: float, x1: float, half_width: float) -> np.ndarray:
+    rows, cols = pipe.elev.dims
+    res = pipe.elev.params.resolution
+    cost = np.full((rows, cols), np.inf, np.float32)
+    rr, cc = np.mgrid[0:rows, 0:cols]
+    x = pipe.elev.origin[0] + (rr + 0.5) * res
+    y = pipe.elev.origin[1] + (cc + 0.5) * res
+    cost[(x >= x0) & (x <= x1) & (np.abs(y) <= half_width)] = 1.0
+    return cost
+
+
+def test_plan_makes_progress_when_goal_is_behind_unknown():
+    """A goal behind the reachable region must not degenerate to a one-cell plan."""
+    pipe = NavigationPipeline(goal_xy=np.array([-2.0, 0.0]), cfg=CFG)
+    cost = _corridor_cost(pipe, 0.0, 0.60, 0.15)
+    plan = pipe._make_plan(0, np.array([0.0, 0.0]), cost)
+    assert plan is not None, "no plan although the corridor ahead is free"
+    assert plan.status == "partial"
+    start_rc = pipe._world_to_elev_rc(np.array([0.0, 0.0]))[0]
+    last_rc = pipe._world_to_elev_rc(plan.waypoints[-1:, :2])[0]
+    assert np.hypot(*(last_rc - start_rc)) >= 2.0, "the plan must leave the start cell"
+
+
+def test_plan_makes_progress_when_goal_is_behind_but_finite():
+    """Same degenerate case, but the unreachable goal island is finite."""
+    pipe = NavigationPipeline(goal_xy=np.array([-2.0, 0.0]), cfg=CFG)
+    cost = _corridor_cost(pipe, 0.0, 0.60, 0.15)
+    rows, cols = cost.shape
+    res = pipe.elev.params.resolution
+    rr, cc = np.mgrid[0:rows, 0:cols]
+    island = pipe._world_to_elev_rc(np.array([-0.5, 0.0]))[0]
+    cost[(rr - island[0]) ** 2 + (cc - island[1]) ** 2 <= (0.05 / res) ** 2] = 1.0
+    assert np.isfinite(cost[island[0], island[1]]), "precondition: the goal island is free"
+
+    plan = pipe._make_plan(0, np.array([0.0, 0.0]), cost)
+    assert plan is not None
+    assert plan.status == "partial"
+    start_rc = pipe._world_to_elev_rc(np.array([0.0, 0.0]))[0]
+    last_rc = pipe._world_to_elev_rc(plan.waypoints[-1:, :2])[0]
+    assert np.hypot(*(last_rc - start_rc)) >= 2.0, "the plan must leave the start cell"
+
+
 def test_plan_marks_partial_when_full_search_times_out(monkeypatch):
     """When A* exhausts its budget, the shortened plan must be marked partial."""
     import terrain_nav.core.pipeline as pl
 
     real = pl.astar
     calls = {"n": 0}
+    weights: list[float] = []
 
     def first_none(cost, start, goal, **kw):
         calls["n"] += 1
+        weights.append(kw.get("weight"))
         return None if calls["n"] == 1 else real(cost, start, goal, **kw)
 
     monkeypatch.setattr(pl, "astar", first_none)
@@ -183,6 +227,7 @@ def test_plan_marks_partial_when_full_search_times_out(monkeypatch):
     assert calls["n"] >= 2, "the reduced-horizon fallback was not exercised"
     assert plan is not None
     assert plan.status == "partial"
+    assert all(w == pl.PLAN_WEIGHT for w in weights), "the fallback must use PLAN_WEIGHT too"
 
 
 def test_make_plan_passes_plan_weight(monkeypatch):

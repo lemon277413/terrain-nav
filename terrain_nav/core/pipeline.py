@@ -208,15 +208,18 @@ class NavigationPipeline:
         start_rc: np.ndarray,
         goal_rc: np.ndarray,
         horizon_m: float = 2.0,
+        lab: np.ndarray | None = None,
     ) -> list[tuple[int, int]] | None:
         """Plan to the reachable cell within ``horizon_m`` that is closest to the goal.
 
         Used only when the full-horizon A* exhausts its time budget. The cell is
         taken from the start's 4-connected component, so it is always plannable
-        under A*'s corner rule.
+        under A*'s corner rule. ``lab`` may be supplied by the caller to avoid
+        labelling the same cost grid twice.
         """
-        finite = np.isfinite(cost)
-        lab, _ = ndimage.label(finite, structure=_FOUR_CONNECTED)
+        if lab is None:
+            finite = np.isfinite(cost)
+            lab, _ = ndimage.label(finite, structure=_FOUR_CONNECTED)
         comp = lab == lab[int(start_rc[0]), int(start_rc[1])]
         if not np.any(comp):
             return None
@@ -303,8 +306,8 @@ class NavigationPipeline:
         finite = np.isfinite(cost)
         if not np.any(finite):
             return None
-        # One labelling pass serves both the unreachable-goal retarget and the
-        # reduced-horizon fallback below.
+        # One labelling pass is shared by the unreachable-goal retarget and the
+        # reduced-horizon fallback below (the label map is passed down).
         lab, _ = ndimage.label(finite, structure=_FOUR_CONNECTED)
         sid = lab[int(start_rc[0]), int(start_rc[1])]
         goal_in_bounds = 0 <= goal_rc[0] < rows and 0 <= goal_rc[1] < cols
@@ -322,6 +325,16 @@ class NavigationPipeline:
             rr, cc = np.nonzero(comp)
             if rr.size == 0:
                 return None
+            # Exclude the start cell and its immediate neighbours: when the
+            # goal lies behind the reachable region the closest component cell
+            # is the start itself, and the resulting one-cell path is discarded
+            # downstream -- silently producing no plan even though many cells
+            # are reachable.
+            dist_cells = np.hypot(rr - start_rc[0], cc - start_rc[1])
+            keep = dist_cells >= 2.0
+            if not np.any(keep):
+                return None
+            rr, cc = rr[keep], cc[keep]
             d2 = (rr - goal_rc[0]) ** 2 + (cc - goal_rc[1]) ** 2
             k = int(np.argmin(d2))
             goal_rc = np.array([rr[k], cc[k]])
@@ -333,7 +346,7 @@ class NavigationPipeline:
             # field does not fit the 30 ms budget (evidence: diag_live shows
             # the same query succeeds with a 5 s budget). A shorter plan is
             # sufficient because the pipeline replans every tick anyway.
-            raw = self._plan_reduced_horizon(cost, start_rc, goal_rc)
+            raw = self._plan_reduced_horizon(cost, start_rc, goal_rc, lab=lab)
             if raw is not None:
                 status = "partial"
         if raw is None:
