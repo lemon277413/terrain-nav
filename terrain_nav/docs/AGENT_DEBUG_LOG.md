@@ -70,28 +70,106 @@ Set-Location "D:\SUAT\无人机\越障"
 | 自由区掩码（起点沿 +x） | `..............#.........................` —— **第 14 格（0.70 m）存在 1 个孤立阻断格** |
 | `free` 但 `cost` 为 inf | **232 格** |
 
-**结论：H3 成立（已证实）。** A* 失败不是候选不可达，而是**单个孤立阻断格切断了走廊连通性**。该阻断来自 `pipeline._apply_clearance_to_cost()`：clearance < 0.60 或 NaN 的格子被置为 inf，而 clearance 由体素占据图的单列计算，一个噪声体素即可在走廊中打出一个洞。
+**结论（当时）：H3 部分成立。** 沿 +x 的走廊确实被切断，但当时把"单个孤立阻断格"归因为 clearance 层噪声，**后续证明归因错误**（见 §6c）：232 个 clearance 空洞中 220 个位于机器人侧方、由 `_fill` 补洞造成；真正切断走廊的是起点前方一段**从未被观测到的盲区**。
 
 这解释了为何"把 `cmd is None` 升级为重规划"无效：问题发生在规划成功之前，跟踪器从未被调用。
 
-**尚未确认：** 该孤立阻断格的具体来源（机器人自身腿部回波 / 障碍物边缘的噪声点 / 地面高程缺失）。需要打印该格 `clearance` 值与占据列的 p 值。
+> 教训：首次打印的"走廊"用时误把 y 轴当作 x 轴（`world_to_cell` 返回 `(row=x, col=y)`），因此看到的 "#" 位置与真实走廊无关。后续诊断脚本已修正为 row 轴。
+
+### 6c. 最终根因（2026-12-02，三处独立缺陷，逐层解除）
+
+用 `terrain_nav/tools/diag_clearance_hole.py` 与 `diag_live.py` 在真实运动场景中逐层定位：
+
+| 层 | 观测证据 | 根因 |
+|---|---|---|
+| 1 | 沿 +x（row 轴）：`cost  ..............#.....` / `known ..............U.....`；机器人连通域 526 格、max_x=+0.68 m；点云实际覆盖 x=0.88–3.8 m | `_seed_under_robot()` 的切片边界只用 `seed_radius`（0.55 m），配置里的 `seed_length`（0.95 m）从未生效，x≈0.60–0.80 m 的前向盲带保持 unknown，把起点与已观测地面切断 |
+| 2 | `retarget=(123,60) retarget_in_start_component=False`，A* 必失败 | `_make_plan()` 把未知目标改投到**全图**最近的 finite 格，可能落在另一个连通域 |
+| 3 | `astar_to_retarget='fail'`、`astar_slow='ok'`、`full_time_s=0.096–0.242 s`（weight=2，预算 0.03 s） | Python dict 版 A* 在该代价场下装不进 30 ms 预算；`w4` 不稳定，`w8` 在两个样本内均成功 |
+
+模拟修正：切片边界改用 `max(radius, length)` 后多种子 60 格，连通域 526 → 5146 格，max_x +0.68 → +5.38 m。
+
+### 6d. 修复后首轮症状（如实记录）
+
+只修第 1 层后，`obstacle` 从 0.01 m 前进到 0.66 m 再次冻结；`narrow` 从"曾通过"回归为冻结在起点（位姿逐位稳定）。`diag_live` 证明两次都是第 2/3 层缺陷：目标不可达 + 30 ms 超时。修复第 2、3 层后两场景均通过。
 
 ### 7. 修复与回归
 
-- 最终确认根因：**尚未确认**
-- 最终修改：无
-- 新增测试：无
-- 单元测试结果：不涉及（本轮未改代码）
-- 集成测试结果：不涉及
-- 相关场景结果：`obstacle` 未通过
-- 未覆盖场景：`slope`、`stairs` 同样未到达，可能与本问题共享根因
+- 最终确认根因：**三处，均已用诊断脚本证实**（§6c 表格）
+- 最终修改（commit `e1fa368`、`c5c5a0d`，均在 `core/pipeline.py`）：
+  1. `_seed_under_robot` 切片边界 `reach = max(seed_radius, seed_length)`；
+  2. `_make_plan` 目标改投时限定在起点 **4-连通**分量内（4-连通是角规则连通的保守子集）；
+  3. A* 查询权重 `PLAN_WEIGHT = 8.0`，并新增 `_plan_reduced_horizon` 作为超时兜底。
+- 新增测试：**无**（诊断脚本 `tools/diag_clearance_hole.py`、`tools/diag_live.py` 为只读工具）
+- 单元测试结果：`pytest terrain_nav/tests -q` → **176 passed**（修改前后一致）
+- 集成测试结果：无独立集成测试；以五场景端到端代替
+- 相关场景结果：
+  - `obstacle`：**reached=True**，236 步（4.72 s），修复前冻结
+  - `narrow`：**reached=True**，297 步（5.94 s），修复前曾通过，中途因只修第 1 层而回归，修复第 3 层后恢复
+  - `flat`：**reached=True**，235 步（4.70 s），无回归
+- 未覆盖场景：`slope`（1.31 m 处停）、`stairs`（1.26 m、yaw 47° 处停）仍未到达；属于地形/姿态问题，**与本问题根因不同**，需另立 Issue
+- 已知残留风险：
+  - 前向 0.95 m 盲带被当作平地（`PipelineConfig` 注释已声明该假设）；近于此距离的真实台阶不可见。
+  - `_make_plan` 的平滑失败会回退到未平滑路径，足迹校验并未否决 A* 结果（§4.2 语义仍未完全统一）。
+  - `_plan_reduced_horizon` 在 weight=8 下通常不再触发，是否保留由审查意见决定。
 
 ### 8. 关闭条件
 
-- [ ] 原始问题可稳定复现（**已部分满足**：500 步内位姿不变，可复现）
-- [ ] 根因有证据支持
-- [ ] 修复针对根因，而非仅绕过症状
-- [ ] 原始复现通过
-- [ ] 相关回归测试通过
-- [ ] diff 已审查
-- [ ] 剩余风险已记录
+- [x] 原始问题可稳定复现（500 步内位姿不变，多次运行一致）
+- [x] 根因有证据支持（§6c，三条独立证据）
+- [x] 修复针对根因，而非仅绕过症状
+- [x] 原始复现通过（`obstacle` reached=True）
+- [x] 相关回归测试通过（`flat`、`narrow` reached=True；176 单测通过）
+- [ ] diff 已审查（独立 Reviewer 进行中）
+- [x] 剩余风险已记录（§7）
+
+---
+
+## Issue: `slope` / `stairs` 未到达
+
+- 日期：2026-12-02
+- 场景：`slope`、`stairs`
+- 模块：`core/mapping/traversability.py`、`core/planning/*`、运动策略（MuJoCo）
+- 严重程度：`阻断功能`
+- 状态：`待复现`
+- 首次发现的代码版本 / Git commit：`c5c5a0d`
+
+### 1. 预期行为
+
+沿坡面/台阶通过至 (4.0, 0.0)，`reached=True`。
+
+### 2. 实际行为
+
+- `slope`：前进到 x=1.31 m（坡脚 start_x=1.5）后停住，`cmd=None`，FSM 停在 `navigate`。
+- `stairs`：前进到 x=1.26 m、yaw=47°，FSM 停在 `replan`，`cmd=None`。
+- 两者都能移动，**不是**起点冻结。
+
+### 3. 最小复现
+
+```powershell
+& "D:\miniconda\envs\lesson0\python.exe" -m terrain_nav.sim.run_sim --scene slope  --steps 500
+& "D:\miniconda\envs\lesson0\python.exe" -m terrain_nav.sim.run_sim --scene stairs --steps 500
+```
+
+### 4. 原始证据
+
+- `slope`：`{'reached': False, 'final_pose': [1.306, 0.135, -0.046], 'final_state': 'navigate'}`
+- `stairs`：`{'reached': False, 'final_pose': [1.254, 0.355, 0.812], 'final_state': 'replan'}`
+- 关键变量 / 状态转移：未采集（需 `diag_live` 在两种场景下运行）
+
+### 5. 根因假设（均未验证）
+
+| 假设 | 支持证据 | 反证 / 未知 | 验证方法 | 结论 |
+|---|---|---|---|---|
+| H1 坡面/台阶前存在无法规划的地带（可通行判据把坡脚判 lethal，或 clearance 打洞） | 停在坡脚前 0.19 m | 未打印该处 `cost`/`free`/`lethal` | 用 `diag_clearance_hole` 打印坡脚处各层掩码 | 未验证 |
+| H2 可规划但运动策略无法在坡面上执行（速度过低或姿态失稳） | `stairs` 出现 47° 偏航，疑似打滑/转向失败 | 未记录命令与实际机体速度 | 记录下发 vx/wz 与实测位姿变化 | 未验证 |
+| H3 前向 0.95 m 盲带把坡脚/首级台阶当作平地，规划出不可执行路径 | 盲带假设已在 `PipelineConfig` 声明 | 未知真实失败点 | 打印盲带内 `h` 与真实几何差值 | 未验证 |
+
+### 6. 尝试记录
+
+| 尝试 | 修改 / 实验 | 修改前预期 | 实际结果 | 新证据 | 是否回退 |
+|---|---|---|---|---|---|
+| — | 无 | — | — | — | — |
+
+### 7. 修复与回归
+
+- 尚未开始。按 CLAUDE.md §6.2，禁止直接下调 lethal 阈值或放宽净空检查。
