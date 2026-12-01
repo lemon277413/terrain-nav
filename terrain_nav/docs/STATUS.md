@@ -44,6 +44,16 @@
 
 Verification: 178 unit tests pass; flat / narrow / obstacle reach the goal.
 
+Planning latency measured with `tools/diag_live.py` (`_make_plan`, wall clock):
+
+| Scene | p50 | p95 | max | n |
+|---|---|---|---|---|
+| obstacle | 3.1 ms | 5.4 ms | 45.1 ms | 236 |
+| narrow | 3.3 ms | 5.3 ms | 18.6 ms | 297 |
+
+The 30 ms design target holds at p95; the single 45 ms outlier is above it and
+is not claimed as met.
+
 ## Not working / open
 
 * `slope`: commands reach the policy but the robot does not climb — a locomotion

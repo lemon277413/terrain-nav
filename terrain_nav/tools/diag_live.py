@@ -83,8 +83,14 @@ def main() -> int:
 
     fail_detail: list[dict] = []
 
+    plan_times: list[float] = []
+
     def make_plan(now_ns, start_xy, cost, target_world=None):
+        import time as _t
+
+        _t0 = _t.perf_counter()
         p = orig_plan(now_ns, start_xy, cost, target_world)
+        plan_times.append(_t.perf_counter() - _t0)
         plans[("ok" if p is not None else "fail", 0 if p is None else len(p.waypoints))] += 1
         if p is None and len(fail_detail) < 2:
             from scipy.ndimage import label
@@ -190,6 +196,12 @@ def main() -> int:
     print("transitions:", dict(transitions))
     print("first command=None:", first_none)
     print("plan calls:", dict(plans))
+    if plan_times:
+        t = np.asarray(plan_times) * 1000.0
+        print(
+            f"plan latency ms: p50={np.percentile(t, 50):.1f} "
+            f"p95={np.percentile(t, 95):.1f} max={t.max():.1f} n={len(t)}"
+        )
     print("\n-- first plan failures --")
     for d in fail_detail:
         print("  ", d)
