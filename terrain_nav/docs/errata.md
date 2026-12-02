@@ -146,6 +146,14 @@ Ruled out:
   0.02 would suppress every slope above 21.8 deg, including legitimate
   28-30 deg ramps. The dead field was removed; do not re-add it.
 
+A structure detector (flat tread + discrete riser) was measured as the next
+candidate and also failed its gate: on synthetic staircases `resid_norm` is
+0.143 and the riser/tread ratio is 0.50, separable from rough/stepped 30 deg
+ramps, but **no live staircase cell passes the rule** — the fused map shows
+riser/tread ratios of 0.24-1.62, frequent single-riser profiles and a 0.203 m
+jump (above the 0.16 m rating). The real map does not preserve the discrete
+structure. See `docs/STAIRCASE_DETECTOR_PLAN.md` §4b for the full table.
+
 This is a representation limitation, not a threshold bug. Fixing it needs a
 representation change (raw/multi-cell step detection, a period-aware >= 7x7 fit
 with edge-safe logic, or staircase structure detection) and its own test set
