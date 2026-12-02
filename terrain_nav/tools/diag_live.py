@@ -46,6 +46,25 @@ def _lsq_slope_deg(hf: np.ndarray, r: int, c: int, n: int, res: float) -> float:
     return float(np.degrees(np.arctan(np.hypot(gx / res, gy / res))))
 
 
+def _profile_metrics(h: np.ndarray, r: int, c: int, n: int = 9) -> tuple[float, float, int]:
+    """Linear-fit RMS residual, max adjacent jump, riser count along +x."""
+    half = n // 2
+    vals = []
+    for i in range(-half, half + 1):
+        rr = r + i
+        if not (0 <= rr < h.shape[0]):
+            return float("nan"), float("nan"), 0
+        vals.append(h[rr, c])
+    v = np.asarray(vals, float)
+    if not np.all(np.isfinite(v)):
+        return float("nan"), float("nan"), 0
+    x = np.arange(n, dtype=float)
+    coef = np.polyfit(x, v, 1)
+    resid = float(np.sqrt(np.mean((v - np.polyval(coef, x)) ** 2)))
+    d = np.abs(np.diff(v))
+    return resid, float(d.max()), int((d >= 0.05).sum())
+
+
 def _time_it(fn) -> float:
     import time as _t
 
@@ -304,6 +323,17 @@ def main() -> int:
                     f"rough={res.roughness[r, c]:.3f} "
                     f"slope3={s3:.1f} slope5={s5:.1f} slope7={s7:.1f}"
                 )
+                raw_h, ok_raw = pipe.elev._filled()
+                rr_m, jj_m, nn_m = _profile_metrics(raw_h, r, c)
+                print(
+                    f"  structure profile (raw filled, +x, n=9): resid={rr_m:.4f} "
+                    f"max_jump={jj_m:.3f} risers={nn_m}"
+                )
+                print("  structure across the staircase (raw profile, y=0.5):")
+                for xx in np.arange(1.4, 3.41, 0.2):
+                    r_, c_ = pipe._world_to_elev_rc(np.array([[xx, 0.5]]))[0]
+                    a, b, k = _profile_metrics(raw_h, int(r_), int(c_))
+                    print(f"    x={xx:+.1f} resid={a:.4f} max_jump={b:.3f} risers={k}")
                 print("  coarse slope across the staircase (y=0.5, x=1.4..3.4):")
                 for xx in np.arange(1.4, 3.41, 0.2):
                     rr_, cc_ = pipe._world_to_elev_rc(np.array([[xx, 0.5]]))[0]
