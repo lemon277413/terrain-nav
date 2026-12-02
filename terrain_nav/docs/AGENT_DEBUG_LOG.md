@@ -285,5 +285,7 @@ elev hits=44 age=5.12 s (fresh_max=5.0) var=0.0001 known=False
 - [x] 修复针对根因
 - [x] 新增回归测试
 - [x] 三场景回归通过
-- [ ] 独立审查（待提交）
-- [x] 剩余风险已记录：支撑域把前向 0.87–0.95 m 的可见环带也纳入"假定平地"；真实台阶若在该范围内且未被 lethal 判据捕获，仍可能被规划穿过。该假设与种子假设同源，已在本 Issue 中声明。
+- [x] 独立审查：`a397e41` 首轮 **FAIL**（支撑域只进了 `cost`、未进 follower 的 `free`；净空被覆盖；replanner 用旧代价）→ `0b13652` 第二轮 **PASS**
+- [x] 剩余风险已记录：
+  - 支撑域把前向 0.87–0.95 m 的可见环带也纳入"假定平地"；真实台阶若在该范围内且未被 lethal 判据捕获，仍可能被规划穿过。该假设与种子假设同源，已在本 Issue 中声明。
+  - **新发现（非阻断，待跟进）**：支撑域边界始终构成 frontier，因此"零观测"时 FSM 会一直停在 EXPLORATION 并以 0.35 m/s 移动，`_build_attempts` 不增长，`max_build_attempts` 的 STOP_SAFE 兜底不可达。传感器真正失效时由 `Health` 判据接管，故当前不构成安全缺陷，但应另立 Issue 决定是否把 support-only 边界排除出 frontier 统计。
