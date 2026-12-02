@@ -87,12 +87,26 @@ def main() -> int:
         help="override the pipeline command with this constant vx (capability experiment)",
     )
     ap.add_argument("--start-x", type=float, default=0.0, help="initial robot x for a capability probe")
+    ap.add_argument(
+        "--hold-heading",
+        action="store_true",
+        help="with --force-cmd, add a yaw-hold term so the probe does not drift off the feature",
+    )
     ap.add_argument("--slope-deg", type=float, default=None, help="override the scene slope angle")
+    ap.add_argument("--stair-rise", type=float, default=None, help="override the stair riser height")
+    ap.add_argument("--stair-width", type=float, default=None, help="override the stair width")
     ap.add_argument("--dump-x", type=float, nargs=2, default=None, help="dump the cell row at y=0 over this x range")
     ap.add_argument("--explain-free-run", action="store_true", help="explain the first blocked cell along the heading")
     args = ap.parse_args()
 
-    scene_params = SceneParams(slope_deg=args.slope_deg) if args.slope_deg is not None else None
+    overrides = {}
+    if args.slope_deg is not None:
+        overrides["slope_deg"] = args.slope_deg
+    if args.stair_rise is not None:
+        overrides["stair_rise"] = args.stair_rise
+    if args.stair_width is not None:
+        overrides["stair_width"] = args.stair_width
+    scene_params = SceneParams(**overrides) if overrides else None
     model, data = compile_scene(args.scene, scene_params)
     reset_for_policy(model, data, xy=(args.start_x, 0.0))
     controller = PolicyController(model, data)
@@ -223,6 +237,7 @@ def main() -> int:
     pipe._make_plan = make_plan
 
     xs: list[float] = []
+    zs: list[float] = []
     for step in range(args.steps):
         pose = robot_pose(data)
         depth = cam.render_depth(data)
@@ -235,7 +250,11 @@ def main() -> int:
         out = pipe.tick(step * 20_000_000, pose, pts_world, dt=0.02, ground_z=float(data.qpos[2]) - 0.39)
 
         if args.force_cmd is not None:
-            controller.set_command(args.force_cmd, 0.0, 0.0)
+            wz_hold = 0.0
+            if args.hold_heading:
+                yaw_now = float(robot_pose(data)[2])
+                wz_hold = float(np.clip(-2.0 * yaw_now, -0.9, 0.9))
+            controller.set_command(args.force_cmd, 0.0, wz_hold)
         elif out.command is not None:
             controller.set_command(out.command.vx, out.command.vy, out.command.wz)
         else:
@@ -248,6 +267,7 @@ def main() -> int:
             break
         controller.step()
         xs.append(float(data.qpos[0]))
+        zs.append(float(data.qpos[2]))
 
         if args.trace and step % args.trace == 0:
             R = quat_to_matrix(np.asarray(data.qpos[3:7], float))
@@ -268,6 +288,8 @@ def main() -> int:
                 print(f"        plan wps[:4]={np.round(out.plan.waypoints[:4, :2], 2).tolist()}")
 
     print(f"=== scene={args.scene} steps={step + 1} final_pose={np.round(robot_pose(data), 3)} ===")
+    if xs:
+        print(f"max_x={max(xs):+.3f}  max_z={max(zs):+.3f}  final_z={zs[-1]:+.3f}")
     print("transitions:", dict(transitions))
     print("first command=None:", first_none)
     print("plan calls:", dict(plans))
