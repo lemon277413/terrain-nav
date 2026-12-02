@@ -2,7 +2,7 @@
 
 ## Verified working
 
-**Core stack — 189 unit tests, all passing (~7 s):**
+**Core stack — 191 unit tests, all passing (~7 s):**
 
 | Layer | Modules |
 |---|---|
@@ -28,7 +28,7 @@
 | flat | **reached** | 235 | no regression after the 2026-12-02 fixes |
 | narrow | **reached** | 297 | was frozen mid-session; fixed by `PLAN_WEIGHT=8` |
 | obstacle | **reached** | 236 | was frozen at the start; root cause chain in `AGENT_DEBUG_LOG.md` §6c |
-| slope | not reached | — | stops at x≈1.49 m at the ramp foot, FSM stays `navigate` and commands continue (no planning deadlock); the body does not advance. Measured at 6°/9°/12° and 0.41–1.0 m/s: the policy stumbles at the ramp foot (z drops ~0.10 m, pitch ±20°) and cannot sustain the climb |
+| slope | not reached | — | latest standard run stops at x≈1.49 m at the ramp foot. A passive trace found 491 map-version replans in 500 ticks; 9 full A* timeouts, of which 5 fallback searches also timed out and produced no command (steps 47–51). Commands later resume and the final stall is still at the policy/terrain boundary, but the planning chain is not healthy enough to call this a pure locomotion failure. |
 | stairs (capability) | — | — | riser sweep with a constant heading-held command: climbs **0.05 m** risers stepwise (max body z 0.65 m, reaches the top at x 3.38 on a 2.4 m wide run); **0.10 m and 0.15 m fail at the first riser** (max z 0.42–0.47). The sim policy's climbable limit is ~0.05 m, far below the 0.16 m datasheet rating |
 | stairs | not reached | — | scene corrected on 2026-12-02: a 1.9 m platform now continues from the top step, so the goal lies on it (the old run dead-ended in a 0.9 m cliff). Two independent failures remain: (a) the climbable staircase is aliased into a ~35° slope by the fused 5 cm elevation + 5×5 median filter (errata E11), giving a spurious lethal cell at the corner; (b) the locomotion policy destabilises on the 0.15 m risers (z drops 0.36→0.16, the same ramp-foot failure as `slope`) |
 
@@ -52,7 +52,7 @@
    `PathFollower` all consume the same feasibility mask (`isfinite(cost)`), and
    the replanner is given that same cost.
 
-Verification: 189 unit tests pass; flat / narrow / obstacle reach the goal.
+Verification: 191 unit tests pass; flat / narrow / obstacle reach the goal.
 
 Planning latency measured with `tools/diag_live.py` (`_make_plan`, wall clock):
 
@@ -68,8 +68,10 @@ is not claimed as met.
 
 ## Not working / open
 
-* `slope`: commands reach the policy but the robot does not climb — a locomotion
-  capability question, not (currently) a mapping/planning one.
+* `slope`: final stall remains at the ramp foot, but global `map_version` changes
+  trigger near-per-frame A* and make command continuity depend on the 30 ms
+  wall-clock cutoff. Separate planner timing from locomotion capability before
+  assigning a single cause.
 * `stairs`: stops with a 47° yaw; not yet diagnosed.
 * Footprint validation does not reject an unsafe A* path: `_make_plan` falls
   back to the unsmoothed path when smoothing fails.

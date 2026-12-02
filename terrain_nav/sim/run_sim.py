@@ -8,9 +8,11 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
+from pathlib import Path
 
 os.environ.setdefault("MUJOCO_GL", "glfw")
 
@@ -60,6 +62,7 @@ def run(
     viewer: bool = False,
     render_every: int = 1,
     verbose: bool = True,
+    diagnostics_jsonl: Path | None = None,
 ) -> dict:
     model, data = compile_scene(scene)
     reset_for_policy(model, data)
@@ -67,10 +70,12 @@ def run(
     cam = DepthCamera(model, width=320, height=240)
     K = cam.intrinsics()
 
+    diagnostic_rows: list[dict[str, object]] = []
     pipe = NavigationPipeline(
         goal_xy=np.array(goal, float),
         cfg=PIPE_CFG,
         footprint_spec=FootprintSpec(length=0.75, width=0.40, margin=0.05, cell_size=0.10),
+        diagnostic_sink=diagnostic_rows.append if diagnostics_jsonl is not None else None,
     )
 
     view = None
@@ -106,6 +111,31 @@ def run(
                 dt=0.02,
                 ground_z=float(data.qpos[2]) - 0.39,
             )
+
+            if diagnostics_jsonl is not None:
+                diagnostic_rows.append(
+                    {
+                        "event": "tick",
+                        "step": int(step),
+                        "now_ns": int(step * 20_000_000),
+                        "pose": [float(v) for v in pose],
+                        "body_z": float(data.qpos[2]),
+                        "state": out.state.value,
+                        "reason": out.reason,
+                        "map_version": int(pipe.elev.map_version),
+                        "plan_id": None if out.plan is None else int(out.plan.plan_id),
+                        "plan_status": None if out.plan is None else out.plan.status,
+                        "command": None
+                        if out.command is None
+                        else {
+                            "vx": float(out.command.vx),
+                            "vy": float(out.command.vy),
+                            "wz": float(out.command.wz),
+                            "command_id": int(out.command.command_id),
+                            "plan_id": int(out.command.plan_id),
+                        },
+                    }
+                )
 
             if out.command is not None:
                 controller.set_command(out.command.vx, out.command.vy, out.command.wz)
@@ -143,6 +173,15 @@ def run(
         "wall_time_s": elapsed,
         "sim_time_s": (step + 1) * 0.02,
     }
+    if diagnostics_jsonl is not None:
+        path = Path(diagnostics_jsonl)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        diagnostic_rows.append({"event": "run_result", **result})
+        path.write_text(
+            "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in diagnostic_rows),
+            encoding="utf-8",
+        )
+        result["diagnostics_jsonl"] = str(path)
     if verbose:
         print(result)
     return result
@@ -155,6 +194,12 @@ def main(argv=None) -> int:
     ap.add_argument("--goal", type=float, nargs=2, default=(4.0, 0.0))
     ap.add_argument("--viewer", action="store_true")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument(
+        "--diagnostics-jsonl",
+        type=Path,
+        default=None,
+        help="write passive planning/FSM/tick diagnostics after the run",
+    )
     args = ap.parse_args(argv)
 
     res = run(
@@ -163,6 +208,7 @@ def main(argv=None) -> int:
         goal=tuple(args.goal),
         viewer=args.viewer,
         verbose=not args.quiet,
+        diagnostics_jsonl=args.diagnostics_jsonl,
     )
     return 0 if res["reached"] or res["steps"] < args.steps else 1
 

@@ -39,6 +39,26 @@ def _octile(dr: int, dc: int) -> float:
     return (dr + dc) + (SQRT2 - 2.0) * min(dr, dc)
 
 
+def _record_diagnostics(
+    diagnostics: dict[str, object] | None,
+    *,
+    outcome: str,
+    expansions: int,
+    started_at: float,
+    weight: float,
+    timeout_s: float,
+) -> None:
+    """Record an already-decided outcome; never run inside the search loop."""
+    if diagnostics is not None:
+        diagnostics.update(
+            outcome=outcome,
+            expansions=int(expansions),
+            elapsed_ms=(time.perf_counter() - started_at) * 1000.0,
+            weight=float(weight),
+            timeout_s=float(timeout_s),
+        )
+
+
 def astar(
     cost: np.ndarray,
     start: tuple[int, int],
@@ -47,6 +67,7 @@ def astar(
     weight: float = 2.0,
     timeout_s: float = 0.03,
     max_expansions: int = 150_000,
+    diagnostics: dict[str, object] | None = None,
 ) -> list[tuple[int, int]] | None:
     """Return a list of (row, col) from start to goal, or None.
 
@@ -62,11 +83,27 @@ def astar(
     def inside(r: int, c: int) -> bool:
         return 0 <= r < rows and 0 <= c < cols
 
+    t_endpoint = time.perf_counter() if diagnostics is not None else 0.0
     if not inside(sr, sc) or not inside(gr, gc):
+        if diagnostics is not None:
+            _record_diagnostics(
+                diagnostics, outcome="out_of_bounds", expansions=0,
+                started_at=t_endpoint, weight=weight, timeout_s=timeout_s,
+            )
         return None
     if not np.isfinite(cost[sr, sc]) or not np.isfinite(cost[gr, gc]):
+        if diagnostics is not None:
+            _record_diagnostics(
+                diagnostics, outcome="blocked_endpoint", expansions=0,
+                started_at=t_endpoint, weight=weight, timeout_s=timeout_s,
+            )
         return None
     if (sr, sc) == (gr, gc):
+        if diagnostics is not None:
+            _record_diagnostics(
+                diagnostics, outcome="success", expansions=0,
+                started_at=t_endpoint, weight=weight, timeout_s=timeout_s,
+            )
         return [(sr, sc)]
 
     t0 = time.perf_counter()
@@ -83,12 +120,27 @@ def astar(
                 r, c = came_from[(r, c)]
                 path.append((r, c))
             path.reverse()
+            if diagnostics is not None:
+                _record_diagnostics(
+                    diagnostics, outcome="success", expansions=expansions,
+                    started_at=t0, weight=weight, timeout_s=timeout_s,
+                )
             return path
 
         expansions += 1
         if expansions > max_expansions:
+            if diagnostics is not None:
+                _record_diagnostics(
+                    diagnostics, outcome="max_expansions", expansions=expansions,
+                    started_at=t0, weight=weight, timeout_s=timeout_s,
+                )
             return None
         if expansions % 512 == 0 and (time.perf_counter() - t0) > timeout_s:
+            if diagnostics is not None:
+                _record_diagnostics(
+                    diagnostics, outcome="timeout", expansions=expansions,
+                    started_at=t0, weight=weight, timeout_s=timeout_s,
+                )
             return None
 
         g_here = g_score[(r, c)]
@@ -111,4 +163,9 @@ def astar(
                 came_from[key] = (r, c)
                 f = tentative + weight * _octile(nr - gr, nc - gc)
                 heapq.heappush(open_heap, (f, nr, nc))
+    if diagnostics is not None:
+        _record_diagnostics(
+            diagnostics, outcome="no_path", expansions=expansions,
+            started_at=t0, weight=weight, timeout_s=timeout_s,
+        )
     return None

@@ -250,6 +250,36 @@ def test_make_plan_passes_plan_weight(monkeypatch):
     assert seen and all(w == pl.PLAN_WEIGHT for w in seen)
 
 
+def test_diagnostic_sink_does_not_issue_extra_astar_queries(monkeypatch):
+    """Passive diagnostics may observe full + fallback searches, not add probes."""
+    import terrain_nav.core.pipeline as pl
+
+    calls = 0
+
+    def always_timeout(cost, start, goal, **kw):
+        nonlocal calls
+        calls += 1
+        stats = kw.get("diagnostics")
+        if stats is not None:
+            stats.update(outcome="timeout", expansions=512, elapsed_ms=31.0)
+        return None
+
+    monkeypatch.setattr(pl, "astar", always_timeout)
+    events: list[dict[str, object]] = []
+    pipe = NavigationPipeline(
+        goal_xy=np.array([2.0, 0.0]),
+        cfg=CFG,
+        diagnostic_sink=events.append,
+    )
+
+    assert pipe._make_plan(0, np.array([0.0, 0.0]), _disc_cost(pipe)) is None
+    assert calls == 2, "diagnostics must not repeat full/fallback searches"
+    plan_events = [event for event in events if event["event"] == "plan"]
+    assert len(plan_events) == 1
+    assert plan_events[0]["outcome"] == "fail"
+    assert plan_events[0]["reason"] == "astar_failed"
+
+
 def test_support_keeps_start_plannable_while_stationary():
     """A robot standing still must not lose the ability to plan.
 

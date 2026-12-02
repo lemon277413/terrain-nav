@@ -97,3 +97,15 @@ def test_timeout_is_respected_on_large_grid():
     path = astar(g, (0, 0), (399, 399), timeout_s=0.001)
     # Either it found a path quickly or it gave up; it must not hang.
     assert path is None or path[-1] == (399, 399)
+
+
+def test_diagnostics_report_existing_search_without_changing_result():
+    g = grid_with([], rows=6, cols=6)
+    stats: dict[str, object] = {}
+    path = astar(g, (0, 0), (5, 5), diagnostics=stats)
+
+    assert path is not None and path[-1] == (5, 5)
+    assert stats["outcome"] == "success"
+    assert stats["expansions"] >= 0
+    assert stats["elapsed_ms"] >= 0.0
+    assert stats["timeout_s"] == pytest.approx(0.03)

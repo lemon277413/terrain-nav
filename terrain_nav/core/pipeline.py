@@ -15,6 +15,7 @@ Unknown is never planned through: the planning domain is exactly
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Callable
 
 import numpy as np
 from scipy import ndimage
@@ -98,6 +99,7 @@ class NavigationPipeline:
         replan_cfg: ReplanConfig | None = None,
         fsm_thresholds: Thresholds | None = None,
         dock_cfg: DockConfig | None = None,
+        diagnostic_sink: Callable[[dict[str, object]], None] | None = None,
     ) -> None:
         self.cfg = cfg or PipelineConfig()
         self.goal = np.asarray(goal_xy, float)[:2]
@@ -118,6 +120,16 @@ class NavigationPipeline:
         self._command_id = 0
         self._clearance: np.ndarray | None = None
         self._last_lethal: np.ndarray | None = None
+        self._diagnostic_sink = diagnostic_sink
+
+    def _diag(self, event: str, **fields: object) -> None:
+        """Emit an optional read-only diagnostic event.
+
+        The sink is deliberately passive: it receives values already computed
+        by the production path and must never trigger another planning query.
+        """
+        if self._diagnostic_sink is not None:
+            self._diagnostic_sink({"event": event, **fields})
 
     # ------------------------------------------------------------------ #
 
@@ -287,6 +299,7 @@ class NavigationPipeline:
         goal_rc: np.ndarray,
         horizon_m: float = 2.0,
         lab: np.ndarray | None = None,
+        diagnostics: dict[str, object] | None = None,
     ) -> list[tuple[int, int]] | None:
         """Plan to the reachable cell within ``horizon_m`` that is closest to the goal.
 
@@ -314,7 +327,15 @@ class NavigationPipeline:
         d2 = (rr - goal_rc[0]) ** 2 + (cc - goal_rc[1]) ** 2
         k = int(np.argmin(d2))
         target = (int(rr[k]), int(cc[k]))
-        return astar(cost, tuple(int(v) for v in start_rc), target, weight=PLAN_WEIGHT)
+        if diagnostics is None:
+            return astar(cost, tuple(int(v) for v in start_rc), target, weight=PLAN_WEIGHT)
+        return astar(
+            cost,
+            tuple(int(v) for v in start_rc),
+            target,
+            weight=PLAN_WEIGHT,
+            diagnostics=diagnostics,
+        )
 
     def _world_to_elev_rc(self, xy: np.ndarray) -> np.ndarray:
         return np.floor((np.atleast_2d(xy) - self.elev.origin) / self.elev.params.resolution).astype(int)
@@ -369,11 +390,29 @@ class NavigationPipeline:
     ) -> PathPlan | None:
         start_rc = self._world_to_elev_rc(start_xy)[0]
         goal_rc = self._world_to_elev_rc(np.asarray(target_world, float) if target_world is not None else self.goal)[0]
+        requested_goal_rc = goal_rc.copy()
         rows, cols = cost.shape
 
+        def fail(reason: str, **fields: object) -> None:
+            if self._diagnostic_sink is None:
+                return
+            self._diag(
+                "plan",
+                now_ns=int(now_ns),
+                outcome="fail",
+                reason=reason,
+                target="frontier" if target_world is not None else "goal",
+                start_rc=[int(v) for v in start_rc],
+                requested_goal_rc=[int(v) for v in requested_goal_rc],
+                selected_goal_rc=[int(v) for v in goal_rc],
+                **fields,
+            )
+
         if not (0 <= start_rc[0] < rows and 0 <= start_rc[1] < cols):
+            fail("start_out_of_bounds")
             return None
         if not np.isfinite(cost[start_rc[0], start_rc[1]]):
+            fail("start_blocked")
             return None
 
         # The goal is usually outside the observed window or behind a blocked
@@ -383,6 +422,7 @@ class NavigationPipeline:
         # the map grows. The plan is marked "partial" so the caller knows.
         finite = np.isfinite(cost)
         if not np.any(finite):
+            fail("empty_domain")
             return None
         # One labelling pass is shared by the unreachable-goal retarget and the
         # reduced-horizon fallback below (the label map is passed down).
@@ -402,6 +442,7 @@ class NavigationPipeline:
             comp = lab == sid
             rr, cc = np.nonzero(comp)
             if rr.size == 0:
+                fail("empty_start_component")
                 return None
             # Exclude the start cell and its immediate neighbours: when the
             # goal lies behind the reachable region the closest component cell
@@ -411,6 +452,7 @@ class NavigationPipeline:
             dist_cells = np.hypot(rr - start_rc[0], cc - start_rc[1])
             keep = dist_cells >= 2.0
             if not np.any(keep):
+                fail("no_progress_target")
                 return None
             rr, cc = rr[keep], cc[keep]
             d2 = (rr - goal_rc[0]) ** 2 + (cc - goal_rc[1]) ** 2
@@ -418,26 +460,61 @@ class NavigationPipeline:
             goal_rc = np.array([rr[k], cc[k]])
             status = "partial"
 
-        raw = astar(cost, tuple(start_rc), tuple(goal_rc), weight=PLAN_WEIGHT)
+        full_stats: dict[str, object] | None = {} if self._diagnostic_sink is not None else None
+        fallback_stats: dict[str, object] | None = {} if self._diagnostic_sink is not None else None
+        if full_stats is None:
+            raw = astar(cost, tuple(start_rc), tuple(goal_rc), weight=PLAN_WEIGHT)
+        else:
+            raw = astar(
+                cost,
+                tuple(start_rc),
+                tuple(goal_rc),
+                weight=PLAN_WEIGHT,
+                diagnostics=full_stats,
+            )
+        fallback_used = raw is None
         if raw is None:
             # A full-horizon search over a 200x120 grid with a noisy cost
             # field does not fit the 30 ms budget (evidence: diag_live shows
             # the same query succeeds with a 5 s budget). A shorter plan is
             # sufficient because the pipeline replans every tick anyway.
-            raw = self._plan_reduced_horizon(cost, start_rc, goal_rc, lab=lab)
+            raw = self._plan_reduced_horizon(
+                cost,
+                start_rc,
+                goal_rc,
+                lab=lab,
+                diagnostics=fallback_stats,
+            )
             if raw is not None:
                 status = "partial"
         if raw is None:
+            fail(
+                "astar_failed",
+                full_astar=full_stats,
+                fallback_astar=fallback_stats,
+            )
             return None
 
         rc = np.asarray(raw, float)
         if len(rc) < 3:
             # A one- or two-cell "plan" means nothing has been observed. Refusing
             # it keeps MAP_BUILD from declaring victory on the seeded patch.
+            fail(
+                "path_too_short",
+                raw_cells=int(len(rc)),
+                full_astar=full_stats,
+                fallback_astar=fallback_stats,
+            )
             return None
         simplified = simplify_path(rc, cost)
         world = self._elev_rc_to_world(simplified)
         if len(world) < 2:
+            fail(
+                "simplified_path_too_short",
+                raw_cells=int(len(rc)),
+                full_astar=full_stats,
+                fallback_astar=fallback_stats,
+            )
             return None
         yaws = self._path_yaws(world)
 
@@ -455,7 +532,7 @@ class NavigationPipeline:
         speeds = self._speed_limits(smoothed, cost)
 
         self._plan_id += 1
-        return PathPlan(
+        plan = PathPlan(
             stamp_ns=now_ns,
             plan_id=self._plan_id,
             map_version=self.elev.map_version,
@@ -467,6 +544,24 @@ class NavigationPipeline:
             goal_xy=self.goal.copy(),
             status=status,
         )
+        if self._diagnostic_sink is not None:
+            self._diag(
+                "plan",
+                now_ns=int(now_ns),
+                outcome="ok",
+                reason="fallback" if fallback_used else "full",
+                target="frontier" if target_world is not None else "goal",
+                start_rc=[int(v) for v in start_rc],
+                requested_goal_rc=[int(v) for v in requested_goal_rc],
+                selected_goal_rc=[int(v) for v in goal_rc],
+                status=status,
+                plan_id=int(plan.plan_id),
+                raw_cells=int(len(rc)),
+                waypoints=int(len(plan.waypoints)),
+                full_astar=full_stats,
+                fallback_astar=fallback_stats if fallback_used else None,
+            )
+        return plan
 
     def _path_yaws(self, path: np.ndarray) -> np.ndarray:
         p = np.atleast_2d(path)
@@ -536,6 +631,15 @@ class NavigationPipeline:
                 now_ns, self._plan, cost, self.elev.map_version, self._plan_rc
             )
             if decision.needed:
+                if self._diagnostic_sink is not None:
+                    self._diag(
+                        "replan",
+                        now_ns=int(now_ns),
+                        reason=decision.reason,
+                        plan_id=int(self._plan.plan_id),
+                        plan_map_version=int(self._plan.map_version),
+                        map_version=int(self.elev.map_version),
+                    )
                 self._plan = None
 
         if self._plan is None:
@@ -563,7 +667,19 @@ class NavigationPipeline:
         )
         health.footprint_clear = self._footprint_clear_now(pose)
 
+        state_before = self.fsm.state
         state = self.fsm.update(health, dt)
+        if state is not state_before and self._diagnostic_sink is not None:
+            self._diag(
+                "fsm_transition",
+                now_ns=int(now_ns),
+                from_state=state_before.value,
+                to_state=state.value,
+                free_path_available=bool(health.free_path_available),
+                braking_ok=bool(health.braking_ok),
+                footprint_clear=bool(health.footprint_clear),
+                frontier_available=bool(health.frontier_available),
+            )
 
         # Exploration MUST produce motion, otherwise the robot never sees more
         # than its first frame: no map -> no NAVIGATE -> no motion -> no map.
@@ -619,6 +735,15 @@ class NavigationPipeline:
             stamp_ns=now_ns,
         )
         if follow.abort and state is State.NAVIGATE:
+            if self._diagnostic_sink is not None:
+                self._diag(
+                    "follower_veto",
+                    now_ns=int(now_ns),
+                    reason=follow.reason,
+                    cross_track=float(follow.cross_track),
+                    free_ahead=float(follow.free_ahead),
+                    distance_to_goal=float(follow.distance_to_goal),
+                )
             self.fsm.state = State.REPLAN
             self._plan = None
             return PipelineOutput(state=self.fsm.state, reason=follow.reason)
@@ -627,6 +752,15 @@ class NavigationPipeline:
             # A follower veto is a plan failure, not a "wait and see". Leaving
             # the plan in place froze the robot at the origin forever.
             if state is State.NAVIGATE:
+                if self._diagnostic_sink is not None:
+                    self._diag(
+                        "follower_veto",
+                        now_ns=int(now_ns),
+                        reason=follow.reason,
+                        cross_track=float(follow.cross_track),
+                        free_ahead=float(follow.free_ahead),
+                        distance_to_goal=float(follow.distance_to_goal),
+                    )
                 self.fsm.state = State.REPLAN
                 self._plan = None
             return PipelineOutput(state=self.fsm.state, plan=None, reason=follow.reason)
