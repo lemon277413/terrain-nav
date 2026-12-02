@@ -37,12 +37,29 @@
 - 若楼梯的 `max_jump` 实测 ~0.057 或 9 格剖面经常只有 1 个 riser，则阈值需下调或方案停止；
 - 不可分 → 记录并停止，不改生产代码。
 
-## 3. 若门禁通过：实现约束
+## 3. 若门禁通过：实现约束（审查第二版，唯一接受的规则）
 
-- 只用结构判据**抑制坡度 lethal 项**；step/drop/roughness 判据保持权威；
-- 必须额外要求：≥13 格（0.65 m，≥2 个周期）上的平均坡度 <28° 且踏步单调、踏面平坦，
-  以排除"阶梯化 30° 坡"；
-- 不允许改 `slope_lethal_deg=28`；
+```text
+剖面：沿局部梯度方向，n >= 13（>= 2 个台阶周期），原始填充高度，
+      用 _fill() 的 ok 掩码排除无效格（不得用 0.0 代替）
+staircase =
+      resid_norm > T                     # 归一化残差，T 由门禁实测确定
+  and max_jump <= 0.16                   # 硬上限：拒绝 0.238 的融合跳变
+  and n_risers >= 2
+  and 剖面单调不减（在噪声容差内）
+  and median_riser in [0.05, 0.16]
+  and median_tread >= 2 cells (0.10 m)
+  and median_riser / median_tread < tan(28 deg) = 0.532
+  and 该格 step_rise <= 0.16 且 step_drop <= 0.16   # 既有指标独立生效
+```
+
+补充约束：
+
+- **2D 平面残差（7×7/9×9，原始高度 + 有效掩码）为主判据**，1D 梯度剖面负责
+  riser/tread 计数；旋转 45°/90° 时由 2D 判据兜底。
+- 只用结构判据**抑制坡度 lethal 项**；step/drop/roughness 判据保持权威。
+- **不得用中位数豁免 0.238 的 max_jump**；该格保持 lethal 直到地图真正分辨出两级。
+- 不允许改 `slope_lethal_deg=28`。
 - 代价项是否也做结构抑制（影响速度剖面）需单独测试，不得默认。
 
 ## 4. 验收测试清单（来自独立审查）
@@ -54,9 +71,12 @@
 
 正确性/安全：
 4. `test_staircase_detector_separates_from_rough_30deg_ramp`
-5. `test_staircase_detector_separates_from_stepped_30deg_ramp`
-6. `test_staircase_detector_rotation_invariant`
-7. `test_staircase_detector_single_ledge_not_suppressed`
+5. `test_staircase_detector_separates_from_stepped_30deg_ramp`（0.10/0.17，riser/tread=0.588 > 0.532）
+6. `test_staircase_detector_rotated_45deg` / `_rotation_invariant`
+7. `test_staircase_detector_invalid_cells_not_zero`（0.238 空洞伪影不得被当作 riser）
+7b. `test_staircase_detector_max_jump_above_016_rejected`
+7c. `test_staircase_detector_blocking_cell_passes`（rc 69,69）
+7d. `test_staircase_detector_single_ledge_not_suppressed`
 8. `test_stairs_side_wall_still_lethal`
 9. `test_no_nonlethal_path_up_30deg_ramp`
 10. `test_30deg_ramp_interior_all_lethal`
