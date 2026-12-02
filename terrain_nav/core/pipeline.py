@@ -169,9 +169,13 @@ class NavigationPipeline:
         )
         return i0, i1, j0, j1, inside
 
-    def _apply_support_to_cost(
-        self, cost: np.ndarray, lethal: np.ndarray, pose: np.ndarray
-    ) -> np.ndarray:
+    def _apply_support(
+        self,
+        cost: np.ndarray,
+        lethal: np.ndarray,
+        clearance_blocked: np.ndarray,
+        pose: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Keep the robot-local support patch inside the planning domain.
 
         The forward camera cannot observe the floor under or immediately ahead
@@ -182,20 +186,34 @@ class NavigationPipeline:
         no plan can ever be produced again -- a permanent freeze that is not a
         terrain judgement.
 
-        Only cells that are NOT lethal are opened: a step, drop or wall inside
-        the patch keeps its lethal classification. The cell cost is 1.0 (the
-        flat-ground base). The assumption is bounded to the same geometry as the
-        seed and is re-asserted every tick from the measured body height.
+        The support domain never overrides a map judgement: cells that are
+        lethal, or blocked by the 3D clearance check, stay blocked. The returned
+        free mask is the single feasibility mask used by planning, frontier and
+        the path follower, so a cell opened here is visible to all three.
+
+        The assumption is bounded to the same geometry as the seed and is
+        re-asserted every tick from the measured body height.
         """
+        free = np.isfinite(cost)
         reg = self._support_region(pose)
         if reg is None:
-            return cost
+            return cost, free
         i0, i1, j0, j1, inside = reg
         sub = cost[i0:i1, j0:j1]
-        open_cells = inside & ~np.isfinite(sub) & ~lethal[i0:i1, j0:j1]
-        if np.any(open_cells):
-            sub[open_cells] = 1.0
-        return cost
+        open_cells = (
+            inside
+            & ~np.isfinite(sub)
+            & ~lethal[i0:i1, j0:j1]
+            & ~clearance_blocked[i0:i1, j0:j1]
+        )
+        if not np.any(open_cells):
+            return cost, free
+        # Copy, never mutate the caller's array in place (a caller may pass a
+        # view of a shared map).
+        out = cost.copy()
+        out[i0:i1, j0:j1][open_cells] = 1.0
+        free[i0:i1, j0:j1] |= open_cells
+        return out, free
 
     def _seed_under_robot(self, pose: np.ndarray, ground_z: float, now_ns: int) -> None:
         r = self.cfg.seed_radius
@@ -231,13 +249,20 @@ class NavigationPipeline:
         )
         return self.occ.clearance_above(ground)
 
-    def _apply_clearance_to_cost(self, cost: np.ndarray, height: float = 0.60) -> np.ndarray:
+    def _apply_clearance_to_cost(
+        self, cost: np.ndarray, height: float = 0.60, *, return_blocked: bool = False
+    ):
         """Fold the 3D clearance into the 2D cost grid.
 
         Without this the planner would happily run under a bar or through a wall
-        whose surface was never absorbed into the elevation map.
+        whose surface was never absorbed into the elevation map. With
+        ``return_blocked`` the clearance-blocked mask is returned too, so the
+        caller can keep clearance authoritative over the robot-local support
+        domain and can compute map-only blocking for ``map_version``.
         """
         if self._clearance is None:
+            if return_blocked:
+                return cost, np.zeros(cost.shape, bool)
             return cost
         nx, ny = self.elev.dims
         res_e = self.elev.params.resolution
@@ -251,6 +276,8 @@ class NavigationPipeline:
         blocked = ~np.isfinite(clr) | (clr < height)
         out = cost.copy()
         out[blocked] = np.inf
+        if return_blocked:
+            return out, blocked
         return out
 
     def _plan_reduced_horizon(
@@ -481,13 +508,16 @@ class NavigationPipeline:
         result = self.trav.compute(self.elev, now_ns)
         self._clearance = self._clearance_map()
 
-        cost = self._apply_clearance_to_cost(result.cost)
-        # Re-assert the robot-local support patch so a stationary robot does not
-        # lose the ability to plan (see `_apply_support_to_cost`).
-        cost = self._apply_support_to_cost(cost, result.lethal, pose)
+        map_cost, clearance_blocked = self._apply_clearance_to_cost(result.cost, return_blocked=True)
+        # Any change to what is blocked in the MAP invalidates plans computed on
+        # the old map. The support domain is pose-dependent, so it is excluded:
+        # otherwise map_version would bump whenever the robot moves.
+        blocked_now = ~np.isfinite(map_cost)
 
-        # Any change to what is blocked invalidates plans computed on the old map.
-        blocked_now = ~np.isfinite(cost)
+        # Re-assert the robot-local support patch so a stationary robot does not
+        # lose the ability to plan or to be commanded (see `_apply_support`).
+        # Clearance and lethal always win over the support assumption.
+        cost, free_final = self._apply_support(map_cost, result.lethal, clearance_blocked, pose)
         if self._last_lethal is None or not np.array_equal(self._last_lethal, blocked_now):
             self.elev.bump_map_version()
             self._last_lethal = blocked_now.copy()
@@ -503,7 +533,7 @@ class NavigationPipeline:
 
         if self._plan is not None:
             decision = self.replanner.should_replan(
-                now_ns, self._plan, result.cost, self.elev.map_version, self._plan_rc
+                now_ns, self._plan, cost, self.elev.map_version, self._plan_rc
             )
             if decision.needed:
                 self._plan = None
@@ -565,7 +595,7 @@ class NavigationPipeline:
             self._plan = explore
             self._plan_rc = self._world_to_elev_rc(explore.waypoints[:, :2])
             follow, cmd = self.follower.compute(
-                explore, pose, result.free, self.elev.origin, self.elev.params.resolution,
+                explore, pose, free_final, self.elev.origin, self.elev.params.resolution,
                 stamp_ns=now_ns,
             )
             if cmd is None:
@@ -585,7 +615,7 @@ class NavigationPipeline:
             return PipelineOutput(state=state, plan=self._plan, reason="no navigation command")
 
         follow, cmd = self.follower.compute(
-            self._plan, pose, result.free, self.elev.origin, self.elev.params.resolution,
+            self._plan, pose, free_final, self.elev.origin, self.elev.params.resolution,
             stamp_ns=now_ns,
         )
         if follow.abort and state is State.NAVIGATE:

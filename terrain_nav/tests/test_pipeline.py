@@ -261,41 +261,84 @@ def test_support_keeps_start_plannable_while_stationary():
     pose = np.array([0.0, 0.0, 0.0])
     run_ticks(pipe, floor_points(), steps=6)  # observe the floor once
 
-    now = 0
     empty = np.zeros((0, 3))
+    out = None
     for i in range(80):  # 8 s of standing still, > fresh_max_s (5 s)
-        now = (10 + i) * 100_000_000
-        pipe.tick(now_ns=now, pose_xyyaw=pose, points_world=empty, dt=0.1)
+        out = pipe.tick(
+            now_ns=(10 + i) * 100_000_000, pose_xyyaw=pose, points_world=empty, dt=0.1
+        )
 
+    # The guarantee is a COMMAND, not merely a plan: the follower must see the
+    # same feasibility mask the planner used.
+    assert out is not None
+    assert out.command is not None, f"stationary robot got no command: {out.reason!r}"
+    assert out.command.vx > 0.2
+
+    # The replanner must judge the path on the same cost the planner used; a
+    # support-only waypoint is inf in the map-only cost.
+    now = 95 * 100_000_000
     res = pipe.trav.compute(pipe.elev, now)
-    cost = pipe._apply_clearance_to_cost(res.cost)
-    start_rc = pipe._world_to_elev_rc(pose[:2])[0]
-    assert not np.isfinite(cost[start_rc[0], start_rc[1]]), "precondition: the cell expired"
-
-    cost = pipe._apply_support_to_cost(cost, res.lethal, pose)
-    assert np.isfinite(cost[start_rc[0], start_rc[1]]), "support did not reopen the start cell"
-    assert pipe._make_plan(now, pose[:2], cost) is not None
+    map_cost, blocked = pipe._apply_clearance_to_cost(res.cost, return_blocked=True)
+    cost, _ = pipe._apply_support(map_cost, res.lethal, blocked, pose)
+    decision = pipe.replanner.should_replan(
+        now, pipe._plan, cost, pipe.elev.map_version, pipe._plan_rc
+    )
+    assert decision.reason != "path blocked ahead", decision.reason
 
 
 def test_support_does_not_open_distant_unknown():
     pipe = make_pipeline()
     cost = np.full(pipe.elev.dims, np.inf, np.float32)
     lethal = np.zeros(pipe.elev.dims, bool)
-    out = pipe._apply_support_to_cost(cost, lethal, np.zeros(3))
+    no_clr = np.zeros(pipe.elev.dims, bool)
+    out, free = pipe._apply_support(cost, lethal, no_clr, np.zeros(3))
     start_rc = pipe._world_to_elev_rc(np.zeros(2))[0]
     far_rc = pipe._world_to_elev_rc(np.array([2.0, 0.0]))[0]
-    assert np.isfinite(out[start_rc[0], start_rc[1]])
+    assert np.isfinite(out[start_rc[0], start_rc[1]]) and free[start_rc[0], start_rc[1]]
     assert not np.isfinite(out[far_rc[0], far_rc[1]]), "support must stay local"
+    assert not free[far_rc[0], far_rc[1]]
 
 
 def test_support_does_not_clear_lethal():
     pipe = make_pipeline()
     cost = np.full(pipe.elev.dims, np.inf, np.float32)
     lethal = np.zeros(pipe.elev.dims, bool)
-    lethal[pipe._world_to_elev_rc(np.zeros(2))[0][0], pipe._world_to_elev_rc(np.zeros(2))[0][1]] = True
-    out = pipe._apply_support_to_cost(cost, lethal, np.zeros(3))
-    start_rc = pipe._world_to_elev_rc(np.zeros(2))[0]
-    assert not np.isfinite(out[start_rc[0], start_rc[1]]), "a lethal cell must stay closed"
+    no_clr = np.zeros(pipe.elev.dims, bool)
+    r, c = pipe._world_to_elev_rc(np.zeros(2))[0]
+    lethal[r, c] = True
+    out, free = pipe._apply_support(cost, lethal, no_clr, np.zeros(3))
+    assert not np.isfinite(out[r, c]), "a lethal cell must stay closed"
+    assert not free[r, c]
+
+
+def test_support_does_not_reopen_clearance_blocked_cell():
+    """A wall/bar blocked by the 3D clearance check is not 2D-lethal, but the
+    support domain must never re-open it."""
+    pipe = make_pipeline()
+    cost = np.full(pipe.elev.dims, np.inf, np.float32)
+    lethal = np.zeros(pipe.elev.dims, bool)
+    clearance_blocked = np.zeros(pipe.elev.dims, bool)
+    r, c = pipe._world_to_elev_rc(np.zeros(2))[0]
+    clearance_blocked[r, c] = True
+    out, free = pipe._apply_support(cost, lethal, clearance_blocked, np.zeros(3))
+    assert not np.isfinite(out[r, c]), "clearance must win over support"
+    assert not free[r, c]
+
+
+def test_map_version_not_bumped_by_pose_only_support_shift():
+    """The support domain moves with the pose; map_version must track the map."""
+    pipe = make_pipeline()
+    run_ticks(pipe, floor_points(), steps=6)
+    v0 = pipe.elev.map_version
+    empty = np.zeros((0, 3))
+    for i in range(3):
+        pipe.tick(
+            now_ns=(10 + i) * 100_000_000,
+            pose_xyyaw=np.array([0.2, 0.0, 0.0]),
+            points_world=empty,
+            dt=0.1,
+        )
+    assert pipe.elev.map_version == v0, "map_version must not depend on the support mask"
 
 
 def test_map_version_changes_when_lethal_changes():
