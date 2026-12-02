@@ -29,13 +29,11 @@ class TraversabilityParams:
     step_soft_m: float = 0.06
     step_lethal_m: float = 0.16  # nominal rating; do not raise
 
-    # A 3x3 plane fit is invalid across ANY discontinuity, not only across a
-    # "soft-threshold" step. A 2-4 cm lip at the foot of a ramp produced a
-    # fictitious >28 deg slope and made a perfectly climbable ramp lethal.
-    # Slope is suppressed wherever the local step exceeds this much smaller
-    # value; the step metrics handle the obstacle itself.
-    slope_suppress_step_m: float = 0.02
-
+    # NOTE: an earlier `slope_suppress_step_m = 0.02` field lived here but was
+    # never read. Wiring it in would suppress every slope steeper than
+    # atan(0.02/0.05) = 21.8 deg -- including all legitimate 28-30 deg ramps --
+    # so the idea is unsafe and the field was removed. Slope suppression uses
+    # `step_soft_m`/`drop_soft_m` below.
     drop_soft_m: float = 0.10
     drop_lethal_m: float = 0.16
 
