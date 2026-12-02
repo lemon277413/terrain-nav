@@ -257,21 +257,26 @@ elev hits=44 age=5.12 s (fresh_max=5.0) var=0.0001 known=False
 `pipeline.py` 新增显式的机器人局部支撑域：
 
 - `_support_region(pose)`：与种子完全相同的几何（0.55 m 圆盘 + 0.95×0.30 m 前向矩形）；
-- `_apply_support_to_cost(cost, lethal, pose)`：每个 tick 把支撑域内**未知且非 lethal**的格子置为平地代价 `1.0`；
-- `_seed_under_robot` 复用 `_support_region`，两处几何不会分叉。
+- `_apply_support(map_cost, lethal, clearance_blocked, pose)`：每个 tick 把支撑域内**未知、非 lethal、且未被三维净空否决**的格子置为平地代价 `1.0`，并返回统一的可通行掩码 `free_final = isfinite(cost)`；
+- `_seed_under_robot` 复用 `_support_region`，两处几何不会分叉；
+- planner、frontier、`PathFollower` 全部使用同一个 `free_final`；`should_replan` 也收到同一份 `cost`。
 
-语义边界：不修改 `last_update_ns`（保持"观测时间"契约）；不清除 lethal（台阶/落差仍关闭）；只在机器人局部、随位姿每 tick 重新声明的范围内生效。
+语义边界：不修改 `last_update_ns`（保持"观测时间"契约）；净空与 lethal 始终优先于支撑假设；只在机器人局部、随位姿每 tick 重新声明的范围内生效；`map_version` 用 map-only 掩码计算，不随位姿漂移。
+
+第一版实现（`a397e41`）只把支撑域加进了 planner 的 `cost`，没有加进 follower 消费的 `free`，导致死锁从"无法规划"转移到"无法下发命令"——由独立审查发现并在 `0b13652` 修正。此条保留为失败尝试记录。
 
 ### 5. 验证
 
 - 新增测试：
-  - `test_support_keeps_start_plannable_while_stationary`
+  - `test_support_keeps_start_plannable_while_stationary`（断言 8 s 静止后仍**有命令**且 `vx>0.2`）
   - `test_support_does_not_open_distant_unknown`
   - `test_support_does_not_clear_lethal`
-- 全量单测：**187 passed**
-- 场景回归：`flat` 235 步、`narrow` 297 步、`obstacle` 236 步，均 `reached=True`，与修复前一致
+  - `test_support_does_not_reopen_clearance_blocked_cell`
+  - `test_map_version_not_bumped_by_pose_only_support_shift`
+- 全量单测：**189 passed**
+- 场景回归：`flat` 235 步、`narrow` 297 步、`obstacle` 236 步，均 `reached=True`（obstacle 终点变化 4e-5 m，属于浮点级差异）
 - `stairs`：不再出现 `start_finite=False`；但仍在楼梯侧壁前因 `insufficient free run` ↔ `replan` 循环停住（见 6a，属于另一个问题）
-- `slope`：仍在坡脚停住（运动策略问题，见下）
+- `slope`：从 x=1.31 前进到 x=1.49（坡脚），FSM 保持 `navigate`、命令持续下发——**规划/命令链路已正常**；机体无法爬上坡脚，属于运动策略能力问题
 
 ### 6. 关闭条件
 
