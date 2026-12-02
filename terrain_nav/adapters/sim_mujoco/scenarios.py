@@ -30,6 +30,9 @@ class SceneParams:
     stair_rise: float = 0.15
     stair_tread: float = 0.30
     stair_width: float = 1.5
+    # The stairs lead onto a platform at the top height, so the goal (4.0, 0)
+    # lies on it instead of 0.9 m below the last riser.
+    stair_platform_length: float = 1.9
 
     obstacle_count: int = 6
     obstacle_seed: int = 0
@@ -96,6 +99,18 @@ def build_spec(kind: str, params: SceneParams | None = None) -> mujoco.MjSpec:
                 size=(p.stair_tread / 2.0, p.stair_width / 2.0, h / 2.0),
                 rgba=(0.45, 0.4, 0.35, 1.0),
             )
+        # A staircase must LEAD somewhere. Without a platform the run ends in a
+        # 0.9 m cliff with the goal on the floor beyond it, so the only route is
+        # around the side and the scene cannot test climbing at all. The
+        # platform keeps the top surface continuous to the goal area.
+        top_h = p.stair_count * p.stair_rise
+        x_start = p.start_x + p.stair_count * p.stair_tread
+        _box(
+            spec,
+            pos=(x_start + p.stair_platform_length / 2.0, 0.0, top_h / 2.0),
+            size=(p.stair_platform_length / 2.0, p.stair_width / 2.0, top_h / 2.0),
+            rgba=(0.45, 0.4, 0.35, 1.0),
+        )
 
     elif kind == "obstacle":
         rng = np.random.default_rng(p.obstacle_seed)
