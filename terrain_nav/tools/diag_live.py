@@ -53,6 +53,7 @@ def main() -> int:
     ap.add_argument("--start-x", type=float, default=0.0, help="initial robot x for a capability probe")
     ap.add_argument("--slope-deg", type=float, default=None, help="override the scene slope angle")
     ap.add_argument("--dump-x", type=float, nargs=2, default=None, help="dump the cell row at y=0 over this x range")
+    ap.add_argument("--explain-free-run", action="store_true", help="explain the first blocked cell along the heading")
     args = ap.parse_args()
 
     scene_params = SceneParams(slope_deg=args.slope_deg) if args.slope_deg is not None else None
@@ -244,6 +245,58 @@ def main() -> int:
     for d in fail_detail:
         print("  ", d)
     print("veto reasons:", dict(veto))
+
+    if args.explain_free_run:
+        now = step * 20_000_000
+        pose = robot_pose(data)
+        res = pipe.trav.compute(pipe.elev, now)
+        map_cost, blocked_clear = pipe._apply_clearance_to_cost(res.cost, return_blocked=True)
+        cost, free = pipe._apply_support(map_cost, res.lethal, blocked_clear, pose)
+        clr = pipe._clearance
+        xs_e = pipe.elev.origin[0] + (np.arange(pipe.elev.dims[0]) + 0.5) * pipe.elev.params.resolution
+        ys_e = pipe.elev.origin[1] + (np.arange(pipe.elev.dims[1]) + 0.5) * pipe.elev.params.resolution
+        ix = np.clip(np.floor((xs_e - pipe.occ.origin[0]) / pipe.occ.resolution).astype(int), 0, pipe.occ.dims[0] - 1)
+        iy = np.clip(np.floor((ys_e - pipe.occ.origin[1]) / pipe.occ.resolution).astype(int), 0, pipe.occ.dims[1] - 1)
+        clr_e = clr[np.ix_(ix, iy)]
+        yaw = float(pose[2])
+        print("\n-- free run along heading --")
+        d = 0.0
+        while d < 4.0:
+            p = pose[:2] + d * np.array([np.cos(yaw), np.sin(yaw)])
+            r = int(np.floor((p[0] - pipe.elev.origin[0]) / pipe.elev.params.resolution))
+            c = int(np.floor((p[1] - pipe.elev.origin[1]) / pipe.elev.params.resolution))
+            if not (0 <= r < pipe.elev.dims[0] and 0 <= c < pipe.elev.dims[1]):
+                print(f"  d={d:.2f} OUT OF BOUNDS")
+                break
+            if not free[r, c]:
+                # multi-scale check: 3x3 vs 5x5 plane fit on the filled surface
+                from scipy.ndimage import median_filter
+
+                hf, okf = pipe.elev._filled()
+                r0, r1 = max(0, r - 2), min(hf.shape[0], r + 3)
+                c0, c1 = max(0, c - 2), min(hf.shape[1], c + 3)
+
+                def _fit(rr0, rr1, cc0, cc1):
+                    patch = median_filter(hf, size=5)[rr0:rr1, cc0:cc1]
+                    if patch.shape[0] < 3 or patch.shape[1] < 3 or not np.all(np.isfinite(patch)):
+                        return float("nan")
+                    gy, gx = np.gradient(patch, pipe.elev.params.resolution)
+                    return float(np.degrees(np.arctan(np.hypot(gx.mean(), gy.mean()))))
+
+                s3 = _fit(max(0, r - 1), min(hf.shape[0], r + 2), max(0, c - 1), min(hf.shape[1], c + 2))
+                s5 = _fit(r0, r1, c0, c1)
+                print(
+                    f"  first blocked d={d:.2f} rc=({r},{c}) cost={cost[r, c]:.2f} "
+                    f"free={bool(free[r, c])} lethal={bool(res.lethal[r, c])} "
+                    f"clearance={clr_e[r, c]:.2f} known={bool(pipe.elev.known_mask(now)[r, c])} "
+                    f"h={pipe.elev.h[r, c]:+.3f} slope={res.slope_deg[r, c]:.1f} "
+                    f"rise={res.step_rise[r, c]:.3f} drop={res.step_drop[r, c]:.3f} "
+                    f"rough={res.roughness[r, c]:.3f} slope3={s3:.1f} slope5={s5:.1f}"
+                )
+                break
+            d += 0.05
+        else:
+            print("  no block within 4 m")
 
     if args.dump_x is not None:
         now = step * 20_000_000
