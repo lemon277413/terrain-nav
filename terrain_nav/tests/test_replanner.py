@@ -39,7 +39,29 @@ def test_fresh_valid_plan_does_not_replan():
     assert not d.needed
 
 
-def test_map_version_change_forces_replan():
+def test_map_version_change_is_rate_limited_while_path_is_clear():
+    r = Replanner()
+    p = a_plan(map_version=0, stamp_ns=1_000_000_000)
+    r.note_plan(p)
+    rc = straight_rc()
+    d = r.should_replan(
+        1_020_000_000, p, free_cost(), 7, rc, current_rc=rc[8]
+    )
+    assert not d.needed
+
+
+def test_map_version_change_refreshes_at_control_cadence():
+    r = Replanner()
+    p = a_plan(map_version=0, stamp_ns=1_000_000_000)
+    r.note_plan(p)
+    rc = straight_rc()
+    d = r.should_replan(
+        1_060_000_000, p, free_cost(), 7, rc, current_rc=rc[8]
+    )
+    assert d.needed and d.reason == "map update" and d.keep_current
+
+
+def test_map_version_change_without_robot_cell_is_conservative():
     r = Replanner()
     p = a_plan(map_version=0, stamp_ns=1_000_000_000)
     r.note_plan(p)
@@ -52,7 +74,7 @@ def test_periodic_replan():
     p = a_plan(stamp_ns=0)
     r.note_plan(p)
     d = r.should_replan(750_000_000, p, free_cost(), 0, straight_rc())
-    assert d.needed and d.reason == "periodic"
+    assert d.needed and d.reason == "periodic" and d.keep_current
 
 
 def test_blocked_cell_ahead_forces_replan():
@@ -75,6 +97,32 @@ def test_blocked_cell_beyond_lookahead_is_ignored():
     cost[rc[10, 0], rc[10, 1]] = INF
     d = r.should_replan(1_100_000_000, p, cost, 0, rc)
     assert not d.needed
+
+
+def test_block_check_lookahead_starts_at_robot_position():
+    r = Replanner(ReplanConfig(lookahead_cells=5))
+    p = a_plan(map_version=0, stamp_ns=1_000_000_000)
+    r.note_plan(p)
+    cost = free_cost()
+    rc = straight_rc()
+    cost[rc[12, 0], rc[12, 1]] = INF
+    d = r.should_replan(
+        1_100_000_000, p, cost, 1, rc, current_rc=rc[10]
+    )
+    assert d.needed and d.reason == "path blocked ahead"
+
+
+def test_blocked_path_behind_robot_is_ignored():
+    r = Replanner(ReplanConfig(lookahead_cells=5))
+    p = a_plan(map_version=0, stamp_ns=1_000_000_000)
+    r.note_plan(p)
+    cost = free_cost()
+    rc = straight_rc()
+    cost[rc[2, 0], rc[2, 1]] = INF
+    d = r.should_replan(
+        1_100_000_000, p, cost, 1, rc, current_rc=rc[10]
+    )
+    assert d.reason == "map update" and d.keep_current
 
 
 def test_cross_track_forces_replan():

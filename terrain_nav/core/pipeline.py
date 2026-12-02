@@ -627,8 +627,14 @@ class NavigationPipeline:
         )
 
         if self._plan is not None:
+            current_rc = self._world_to_elev_rc(pose[:2])[0]
             decision = self.replanner.should_replan(
-                now_ns, self._plan, cost, self.elev.map_version, self._plan_rc
+                now_ns,
+                self._plan,
+                cost,
+                self.elev.map_version,
+                self._plan_rc,
+                current_rc=current_rc,
             )
             if decision.needed:
                 if self._diagnostic_sink is not None:
@@ -640,7 +646,14 @@ class NavigationPipeline:
                         plan_map_version=int(self._plan.map_version),
                         map_version=int(self.elev.map_version),
                     )
-                self._plan = None
+                if decision.keep_current:
+                    replacement = self._make_plan(now_ns, pose[:2], cost)
+                    if replacement is not None:
+                        self._plan = replacement
+                        self._plan_rc = self._world_to_elev_rc(replacement.waypoints[:, :2])
+                        self.replanner.note_plan(replacement)
+                else:
+                    self._plan = None
 
         if self._plan is None:
             new_plan = self._make_plan(now_ns, pose[:2], cost)

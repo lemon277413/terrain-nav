@@ -2,7 +2,7 @@
 
 ## Verified working
 
-**Core stack — 191 unit tests, all passing (~7 s):**
+**Core stack — 196 unit tests, all passing (~11 s):**
 
 | Layer | Modules |
 |---|---|
@@ -26,13 +26,13 @@
 | Scene | Result | Steps | Notes |
 |---|---|---|---|
 | flat | **reached** | 235 | no regression after the 2026-12-02 fixes |
-| narrow | **reached** | 297 | was frozen mid-session; fixed by `PLAN_WEIGHT=8` |
-| obstacle | **reached** | 236 | was frozen at the start; root cause chain in `AGENT_DEBUG_LOG.md` §6c |
-| slope | not reached | — | latest standard run stops at x≈1.49 m at the ramp foot. A passive trace found 491 map-version replans in 500 ticks; 9 full A* timeouts, of which 5 fallback searches also timed out and produced no command (steps 47–51). Commands later resume and the final stall is still at the policy/terrain boundary, but the planning chain is not healthy enough to call this a pure locomotion failure. |
+| narrow | **reached** | 296 | was frozen mid-session; fixed by `PLAN_WEIGHT=8` |
+| obstacle | **reached** | 237 | was frozen at the start; root cause chain in `AGENT_DEBUG_LOG.md` §6c |
+| slope | not reached | — | latest standard run reaches x≈1.85 m and body z≈0.51 m but does not reach the goal. Rate-limited transactional replanning reduced replans from 491 to 171; 4 full+fallback timeouts occurred, but only one NAVIGATE tick had no command because safe refresh failures retained the current plan. The robot now starts ascending, so the prior ramp-foot freeze is improved but the scene is not solved. |
 | stairs (capability) | — | — | riser sweep with a constant heading-held command: climbs **0.05 m** risers stepwise (max body z 0.65 m, reaches the top at x 3.38 on a 2.4 m wide run); **0.10 m and 0.15 m fail at the first riser** (max z 0.42–0.47). The sim policy's climbable limit is ~0.05 m, far below the 0.16 m datasheet rating |
 | stairs | not reached | — | scene corrected on 2026-12-02: a 1.9 m platform now continues from the top step, so the goal lies on it (the old run dead-ended in a 0.9 m cliff). Two independent failures remain: (a) the climbable staircase is aliased into a ~35° slope by the fused 5 cm elevation + 5×5 median filter (errata E11), giving a spurious lethal cell at the corner; (b) the locomotion policy destabilises on the 0.15 m risers (z drops 0.36→0.16, the same ramp-foot failure as `slope`) |
 
-## 2026-12-02 fixes (all in `core/pipeline.py`)
+## 2026-12-02 fixes (`core/pipeline.py` and planning stack)
 
 1. `_seed_under_robot()` sized its slice with `seed_radius` only; `seed_length`
    (0.95 m) never applied. The 0.6–0.8 m blind band stayed unknown and
@@ -52,7 +52,13 @@
    `PathFollower` all consume the same feasibility mask (`isfinite(cost)`), and
    the replanner is given that same cost.
 
-Verification: 191 unit tests pass; flat / narrow / obstacle reach the goal.
+5. Map-version refreshes are rate-limited to the follower's documented 20 Hz
+   cadence. Path blocking is checked from the robot-relative point on the path,
+   not permanently from path index zero. Safe map/periodic refreshes replace the
+   active plan transactionally: an A* timeout retains the still-feasible current
+   plan and command, while a blocked path is still discarded immediately.
+
+Verification: 196 unit tests pass; flat / narrow / obstacle reach the goal.
 
 Planning latency measured with `tools/diag_live.py` (`_make_plan`, wall clock):
 
@@ -68,10 +74,10 @@ is not claimed as met.
 
 ## Not working / open
 
-* `slope`: final stall remains at the ramp foot, but global `map_version` changes
-  trigger near-per-frame A* and make command continuity depend on the 30 ms
-  wall-clock cutoff. Separate planner timing from locomotion capability before
-  assigning a single cause.
+* `slope`: near-per-frame replanning and timeout-induced command loss are reduced,
+  and the robot now starts ascending, but it still stalls before the goal. The
+  remaining failure needs a fresh trace separating path geometry, commanded
+  speed and policy traction on the ramp; it is not claimed as solved.
 * `stairs`: stops with a 47° yaw; not yet diagnosed.
 * Footprint validation does not reject an unsafe A* path: `_make_plan` falls
   back to the unsmoothed path when smoothing fails.

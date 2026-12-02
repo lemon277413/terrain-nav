@@ -7,6 +7,7 @@ import pytest
 
 from terrain_nav.core.pipeline import NavigationPipeline, PipelineConfig
 from terrain_nav.core.planning.footprint import FootprintSpec
+from terrain_nav.core.planning.replanner import ReplanDecision
 from terrain_nav.core.safety.state_machine import State
 
 
@@ -56,6 +57,30 @@ def test_pipeline_reaches_navigate_and_emits_forward_command():
     assert out.command is not None, out.reason
     assert out.command.vx > 0.2
     assert abs(out.command.wz) < 0.3
+
+
+def test_failed_safe_refresh_keeps_current_plan(monkeypatch):
+    pipe = make_pipeline()
+    points = floor_points()
+    run_ticks(pipe, points, steps=8)
+    current = pipe._plan
+    assert current is not None
+
+    monkeypatch.setattr(
+        pipe.replanner,
+        "should_replan",
+        lambda *args, **kwargs: ReplanDecision(True, "map update", keep_current=True),
+    )
+    monkeypatch.setattr(pipe, "_make_plan", lambda *args, **kwargs: None)
+    out = pipe.tick(
+        now_ns=800_000_000,
+        pose_xyyaw=np.array([0.0, 0.0, 0.0]),
+        points_world=points,
+        dt=0.1,
+    )
+
+    assert pipe._plan is current
+    assert out.command is not None
 
 
 def test_pipeline_without_points_never_navigates():
