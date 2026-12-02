@@ -45,6 +45,14 @@ Standing stability: base height ≈ 0.395–0.405 m, tilt < 2.6°.
 4. Tracking ratio is 0.54–0.87 across the usable range. The follower must not
    assume 1:1 tracking; the pose feedback loop is what closes this gap.
 
+## Terrain capability gap
+
+Measured slopes and stair risers are summarised in
+[`SIM_POLICY_CAPABILITY_GAP.md`](SIM_POLICY_CAPABILITY_GAP.md): the policy climbs
+about 0.05 m risers and destabilises at the foot of a 6 deg ramp. The datasheet
+16 cm / 30-35 deg figures belong to the vendor gait (`gait="walk"`), not to this
+RL policy (`gait="rl"`); the two are different controllers.
+
 ## What this does NOT tell us about the real robot
 
 The robot's `gait="walk"` is the vendor's own controller, not this RL policy.
