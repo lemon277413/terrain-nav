@@ -16,9 +16,13 @@ os.environ.setdefault("MUJOCO_GL", "glfw")
 
 import numpy as np  # noqa: E402
 
-from terrain_nav.adapters.sim_mujoco.controller import PolicyController, reset_for_policy  # noqa: E402
+from terrain_nav.adapters.sim_mujoco.controller import (  # noqa: E402
+    PolicyController,
+    quat_to_matrix,
+    reset_for_policy,
+)
 from terrain_nav.adapters.sim_mujoco.model import DepthCamera  # noqa: E402
-from terrain_nav.adapters.sim_mujoco.scenarios import compile_scene  # noqa: E402
+from terrain_nav.adapters.sim_mujoco.scenarios import SceneParams, compile_scene  # noqa: E402
 from terrain_nav.core.perception.depth import backproject, body_to_world, optical_to_body  # noqa: E402
 from terrain_nav.core.pipeline import NavigationPipeline  # noqa: E402
 from terrain_nav.core.planning.footprint import FootprintSpec  # noqa: E402
@@ -38,10 +42,22 @@ def main() -> int:
     ap.add_argument("--scene", default="obstacle")
     ap.add_argument("--steps", type=int, default=200)
     ap.add_argument("--goal", type=float, nargs=2, default=(4.0, 0.0))
+    ap.add_argument("--trace", type=int, default=0, help="print a state row every N steps")
+    ap.add_argument("--explain-start", action="store_true", help="explain the robot cell at the end")
+    ap.add_argument(
+        "--force-cmd",
+        type=float,
+        default=None,
+        help="override the pipeline command with this constant vx (capability experiment)",
+    )
+    ap.add_argument("--start-x", type=float, default=0.0, help="initial robot x for a capability probe")
+    ap.add_argument("--slope-deg", type=float, default=None, help="override the scene slope angle")
+    ap.add_argument("--dump-x", type=float, nargs=2, default=None, help="dump the cell row at y=0 over this x range")
     args = ap.parse_args()
 
-    model, data = compile_scene(args.scene)
-    reset_for_policy(model, data)
+    scene_params = SceneParams(slope_deg=args.slope_deg) if args.slope_deg is not None else None
+    model, data = compile_scene(args.scene, scene_params)
+    reset_for_policy(model, data, xy=(args.start_x, 0.0))
     controller = PolicyController(model, data)
     cam = DepthCamera(model, width=320, height=240)
     K = cam.intrinsics()
@@ -169,6 +185,7 @@ def main() -> int:
     pipe.follower.compute = compute
     pipe._make_plan = make_plan
 
+    xs: list[float] = []
     for step in range(args.steps):
         pose = robot_pose(data)
         depth = cam.render_depth(data)
@@ -180,7 +197,9 @@ def main() -> int:
         )
         out = pipe.tick(step * 20_000_000, pose, pts_world, dt=0.02, ground_z=float(data.qpos[2]) - 0.39)
 
-        if out.command is not None:
+        if args.force_cmd is not None:
+            controller.set_command(args.force_cmd, 0.0, 0.0)
+        elif out.command is not None:
             controller.set_command(out.command.vx, out.command.vy, out.command.wz)
         else:
             controller.set_command(0.0, 0.0, 0.0)
@@ -191,6 +210,25 @@ def main() -> int:
             print(f"REACHED at step {step}")
             break
         controller.step()
+        xs.append(float(data.qpos[0]))
+
+        if args.trace and step % args.trace == 0:
+            R = quat_to_matrix(np.asarray(data.qpos[3:7], float))
+            pitch = float(np.degrees(np.arctan2(-R[2, 0], np.hypot(R[2, 1], R[2, 2]))))
+            n = min(args.trace, len(xs) - 1)
+            v_meas = (xs[-1] - xs[-1 - n]) / (n * 0.02) if n > 0 else 0.0
+            sent = args.force_cmd if args.force_cmd is not None else (
+                None if out.command is None else round(out.command.vx, 2)
+            )
+            wz = None if out.command is None else round(float(out.command.wz), 2)
+            print(
+                f"  t={step:4d} x={data.qpos[0]:+.2f} y={data.qpos[1]:+.2f} z={data.qpos[2]:.3f} "
+                f"yaw={np.degrees(robot_pose(data)[2]):+4.0f} pitch={pitch:+5.1f} "
+                f"v_meas={v_meas:+.2f} cmd={sent} wz={wz} "
+                f"state={out.state.value}"
+            )
+            if out.plan is not None:
+                print(f"        plan wps[:4]={np.round(out.plan.waypoints[:4, :2], 2).tolist()}")
 
     print(f"=== scene={args.scene} steps={step + 1} final_pose={np.round(robot_pose(data), 3)} ===")
     print("transitions:", dict(transitions))
@@ -206,6 +244,63 @@ def main() -> int:
     for d in fail_detail:
         print("  ", d)
     print("veto reasons:", dict(veto))
+
+    if args.dump_x is not None:
+        now = step * 20_000_000
+        res = pipe.trav.compute(pipe.elev, now)
+        x0, x1 = args.dump_x
+        print("\n-- row at y=0 --")
+        print("     x    cost  free lethal  slope  rise  drop  known   h")
+        x = x0
+        while x <= x1 + 1e-9:
+            r, c = pipe._world_to_elev_rc(np.array([[x, 0.0]]))[0]
+            r, c = int(r), int(c)
+            print(
+                f"  {x:+.2f} {res.cost[r, c]:6.2f}  {int(res.free[r, c])}   "
+                f"{int(res.lethal[r, c])}   {res.slope_deg[r, c]:5.1f} {res.step_rise[r, c]:5.3f} "
+                f"{res.step_drop[r, c]:5.3f}  {int(pipe.elev.known_mask(now)[r, c])}  {pipe.elev.h[r, c]:+.3f}"
+            )
+            x += 0.10
+
+    if args.explain_start:
+        now = step * 20_000_000
+        res = pipe.trav.compute(pipe.elev, now)
+        clr = pipe._clearance_map()
+        pose = robot_pose(data)
+        rc = pipe._world_to_elev_rc(pose[:2])[0]
+        r, c = int(rc[0]), int(rc[1])
+        # same elevation -> occupancy index mapping as _apply_clearance_to_cost
+        xs_e = pipe.elev.origin[0] + (np.arange(pipe.elev.dims[0]) + 0.5) * pipe.elev.params.resolution
+        ys_e = pipe.elev.origin[1] + (np.arange(pipe.elev.dims[1]) + 0.5) * pipe.elev.params.resolution
+        ix = np.clip(np.floor((xs_e - pipe.occ.origin[0]) / pipe.occ.resolution).astype(int), 0, pipe.occ.dims[0] - 1)
+        iy = np.clip(np.floor((ys_e - pipe.occ.origin[1]) / pipe.occ.resolution).astype(int), 0, pipe.occ.dims[1] - 1)
+        clr_e = clr[np.ix_(ix, iy)]
+        print("\n-- robot cell explanation --")
+        print(f"  pose={np.round(pose, 3)} rc=({r},{c})")
+        print(
+            f"  cost={res.cost[r, c]:.2f} free={bool(res.free[r, c])} lethal={bool(res.lethal[r, c])} "
+            f"clearance={clr_e[r, c]:.2f}"
+        )
+        print(
+            f"  slope={res.slope_deg[r, c]:.1f} deg rise={res.step_rise[r, c]:.3f} "
+            f"drop={res.step_drop[r, c]:.3f} rough={res.roughness[r, c]:.3f}"
+        )
+        h_fill, hits_f, last_f, var_f, ok_f = pipe.elev._fill()
+        age = (now - last_f[r, c]) / 1e9
+        known = pipe.elev.known_mask(now)
+        print(
+            f"  elev hits={int(hits_f[r, c])} age={age:.2f} s (fresh_max={pipe.elev.params.fresh_max_s}) "
+            f"var={var_f[r, c]:.4f} known={bool(known[r, c])} h={h_fill[r, c]:.3f}"
+        )
+        print("  neighbourhood (rows r-1..r+1, cols c-1..c+1)")
+        for rr in range(max(0, r - 1), min(res.cost.shape[0], r + 2)):
+            print(
+                "   ",
+                " ".join(
+                    f"{res.cost[rr, cc]:5.2f}/{int(res.lethal[rr, cc])}"
+                    for cc in range(max(0, c - 1), min(res.cost.shape[1], c + 2))
+                ),
+            )
     print("\n-- last 12 follower rows --")
     for r in rows[-12:]:
         print("  ", r)

@@ -129,24 +129,33 @@ class NavigationPipeline:
         self.occ.integrate_points(sensor_origin, pts, max_range=8.0, max_points=4000)
         self.elev.integrate_points(pts, now_ns, robot_ground_z=ground_z)
 
-    def _seed_under_robot(self, pose: np.ndarray, ground_z: float, now_ns: int) -> None:
+    def _support_region(
+        self, pose: np.ndarray
+    ) -> tuple[int, int, int, int, np.ndarray] | None:
+        """Cells the robot stands on plus the blind strip its camera cannot see.
+
+        Returns ``(i0, i1, j0, j1, inside)``. The region is a disc of
+        ``seed_radius`` PLUS a forward rectangle of ``seed_length``. The slice
+        must be sized by the larger of the two, otherwise the rectangle beyond
+        ``seed_radius`` is clipped and the blind strip between the footprint and
+        the first camera return stays unknown -- which disconnects the start
+        region from the observed floor.
+
+        Shared by `_seed_under_robot` and `_apply_support_to_cost` so the
+        elevation assumption and the planning-domain support cannot diverge.
+        """
         r = self.cfg.seed_radius
-        if r <= 0 or not np.isfinite(ground_z):
-            return
+        if r <= 0:
+            return None
         e = self.elev
         res = e.params.resolution
-        # The seeded region is a disc of `seed_radius` PLUS a forward rectangle
-        # of `seed_length`. The slice must be sized by the larger of the two,
-        # otherwise the rectangle beyond `seed_radius` is clipped and the blind
-        # strip between the footprint and the first camera return stays unknown
-        # -- which disconnects the start region from the observed floor.
         reach = max(r, float(self.cfg.seed_length))
         i0 = max(0, int(np.floor((pose[0] - reach - e.origin[0]) / res)))
         i1 = min(e.dims[0], int(np.ceil((pose[0] + reach - e.origin[0]) / res)) + 1)
         j0 = max(0, int(np.floor((pose[1] - reach - e.origin[1]) / res)))
         j1 = min(e.dims[1], int(np.ceil((pose[1] + reach - e.origin[1]) / res)) + 1)
         if i0 >= i1 or j0 >= j1:
-            return
+            return None
 
         xs = e.origin[0] + (np.arange(i0, i1) + 0.5) * res
         ys = e.origin[1] + (np.arange(j0, j1) + 0.5) * res
@@ -158,6 +167,45 @@ class NavigationPipeline:
         inside = (dx * dx + dy * dy <= r * r) | (
             (fwd >= 0.0) & (fwd <= self.cfg.seed_length) & (np.abs(lat) <= self.cfg.seed_halfwidth)
         )
+        return i0, i1, j0, j1, inside
+
+    def _apply_support_to_cost(
+        self, cost: np.ndarray, lethal: np.ndarray, pose: np.ndarray
+    ) -> np.ndarray:
+        """Keep the robot-local support patch inside the planning domain.
+
+        The forward camera cannot observe the floor under or immediately ahead
+        of the robot, so those cells are declared flat at the measured body
+        height (the same assumption `_seed_under_robot` makes for the elevation
+        map). Without this, once the robot stands still for longer than
+        ``fresh_max_s`` its support cells expire, ``cost[start]`` becomes inf and
+        no plan can ever be produced again -- a permanent freeze that is not a
+        terrain judgement.
+
+        Only cells that are NOT lethal are opened: a step, drop or wall inside
+        the patch keeps its lethal classification. The cell cost is 1.0 (the
+        flat-ground base). The assumption is bounded to the same geometry as the
+        seed and is re-asserted every tick from the measured body height.
+        """
+        reg = self._support_region(pose)
+        if reg is None:
+            return cost
+        i0, i1, j0, j1, inside = reg
+        sub = cost[i0:i1, j0:j1]
+        open_cells = inside & ~np.isfinite(sub) & ~lethal[i0:i1, j0:j1]
+        if np.any(open_cells):
+            sub[open_cells] = 1.0
+        return cost
+
+    def _seed_under_robot(self, pose: np.ndarray, ground_z: float, now_ns: int) -> None:
+        r = self.cfg.seed_radius
+        if r <= 0 or not np.isfinite(ground_z):
+            return
+        reg = self._support_region(pose)
+        if reg is None:
+            return
+        i0, i1, j0, j1, inside = reg
+        e = self.elev
 
         # Cells seen only once are still unconfirmed (hits < min_hits). In the
         # blind zone they must be seeded too, otherwise a single stray return
@@ -434,6 +482,9 @@ class NavigationPipeline:
         self._clearance = self._clearance_map()
 
         cost = self._apply_clearance_to_cost(result.cost)
+        # Re-assert the robot-local support patch so a stationary robot does not
+        # lose the ability to plan (see `_apply_support_to_cost`).
+        cost = self._apply_support_to_cost(cost, result.lethal, pose)
 
         # Any change to what is blocked invalidates plans computed on the old map.
         blocked_now = ~np.isfinite(cost)

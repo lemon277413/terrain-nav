@@ -250,6 +250,54 @@ def test_make_plan_passes_plan_weight(monkeypatch):
     assert seen and all(w == pl.PLAN_WEIGHT for w in seen)
 
 
+def test_support_keeps_start_plannable_while_stationary():
+    """A robot standing still must not lose the ability to plan.
+
+    Regression: support cells expire after fresh_max_s because only cells with
+    hits < min_hits are re-seeded; cost[start] then becomes inf and no plan can
+    ever be produced again.
+    """
+    pipe = make_pipeline()
+    pose = np.array([0.0, 0.0, 0.0])
+    run_ticks(pipe, floor_points(), steps=6)  # observe the floor once
+
+    now = 0
+    empty = np.zeros((0, 3))
+    for i in range(80):  # 8 s of standing still, > fresh_max_s (5 s)
+        now = (10 + i) * 100_000_000
+        pipe.tick(now_ns=now, pose_xyyaw=pose, points_world=empty, dt=0.1)
+
+    res = pipe.trav.compute(pipe.elev, now)
+    cost = pipe._apply_clearance_to_cost(res.cost)
+    start_rc = pipe._world_to_elev_rc(pose[:2])[0]
+    assert not np.isfinite(cost[start_rc[0], start_rc[1]]), "precondition: the cell expired"
+
+    cost = pipe._apply_support_to_cost(cost, res.lethal, pose)
+    assert np.isfinite(cost[start_rc[0], start_rc[1]]), "support did not reopen the start cell"
+    assert pipe._make_plan(now, pose[:2], cost) is not None
+
+
+def test_support_does_not_open_distant_unknown():
+    pipe = make_pipeline()
+    cost = np.full(pipe.elev.dims, np.inf, np.float32)
+    lethal = np.zeros(pipe.elev.dims, bool)
+    out = pipe._apply_support_to_cost(cost, lethal, np.zeros(3))
+    start_rc = pipe._world_to_elev_rc(np.zeros(2))[0]
+    far_rc = pipe._world_to_elev_rc(np.array([2.0, 0.0]))[0]
+    assert np.isfinite(out[start_rc[0], start_rc[1]])
+    assert not np.isfinite(out[far_rc[0], far_rc[1]]), "support must stay local"
+
+
+def test_support_does_not_clear_lethal():
+    pipe = make_pipeline()
+    cost = np.full(pipe.elev.dims, np.inf, np.float32)
+    lethal = np.zeros(pipe.elev.dims, bool)
+    lethal[pipe._world_to_elev_rc(np.zeros(2))[0][0], pipe._world_to_elev_rc(np.zeros(2))[0][1]] = True
+    out = pipe._apply_support_to_cost(cost, lethal, np.zeros(3))
+    start_rc = pipe._world_to_elev_rc(np.zeros(2))[0]
+    assert not np.isfinite(out[start_rc[0], start_rc[1]]), "a lethal cell must stay closed"
+
+
 def test_map_version_changes_when_lethal_changes():
     pipe = make_pipeline()
     run_ticks(pipe, floor_points(), steps=6)
