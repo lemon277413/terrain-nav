@@ -2,7 +2,7 @@
 
 ## Verified working
 
-**Core stack — 184 unit tests, all passing (~5 s):**
+**Core stack — 187 unit tests, all passing (~6 s):**
 
 | Layer | Modules |
 |---|---|
@@ -28,8 +28,8 @@
 | flat | **reached** | 235 | no regression after the 2026-12-02 fixes |
 | narrow | **reached** | 297 | was frozen mid-session; fixed by `PLAN_WEIGHT=8` |
 | obstacle | **reached** | 236 | was frozen at the start; root cause chain in `AGENT_DEBUG_LOG.md` §6c |
-| slope | not reached | — | stops at x≈1.31 m; `diag_live` shows commands are issued (0.41 m/s) but the body does not advance |
-| stairs | not reached | — | stops at x≈1.26 m, yaw≈47°, FSM in `replan` |
+| slope | not reached | — | stops at x≈1.31 m; commands are issued but the body does not advance. Measured at 6°/9°/12° and 0.41–1.0 m/s: the policy stumbles at the ramp foot (z drops ~0.10 m, pitch ±20°) and cannot sustain the climb |
+| stairs | not reached | — | **scene geometry issue**: the 6×0.15 m stair run dead-ends at 0.9 m and the goal (4.0, 0) is on the floor beyond, so the direct route is impassable; the planner correctly detours around the side, then the robot clips the stair corner and loops on the follower veto `insufficient free run` |
 
 ## 2026-12-02 fixes (all in `core/pipeline.py`)
 
@@ -43,7 +43,12 @@
 3. A* at weight 2 needed 96–242 ms for a 4 m query and missed the 30 ms budget.
    `PLAN_WEIGHT = 8.0` fits; `_plan_reduced_horizon()` remains as a fallback.
 
-Verification: 184 unit tests pass; flat / narrow / obstacle reach the goal.
+4. The robot-local support domain (`_apply_support_to_cost`, `_support_region`) is
+   re-asserted every tick, so a robot standing still for longer than
+   `fresh_max_s` can still plan. It only opens unknown, non-lethal cells inside
+   the same 0.55 m disc + 0.95×0.30 m strip the elevation seed already assumes.
+
+Verification: 187 unit tests pass; flat / narrow / obstacle reach the goal.
 
 Planning latency measured with `tools/diag_live.py` (`_make_plan`, wall clock):
 

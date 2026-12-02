@@ -183,6 +183,21 @@ Set-Location "D:\SUAT\无人机\越障"
 |---|---|---|---|---|---|
 | — | 无（仅只读诊断） | — | — | 见 §6b | — |
 
+### 6a. 第一阻断点时间线（2026-12-02，`--trace 10/20`）
+
+| tick | x | y | yaw | 观察 |
+|---|---|---|---|---|
+| 10 | 0.03 | 0.02 | +4° | follower 下发 **wz=+0.9**（满舵右转），而路径应直行 |
+| 30 | 0.22 | 0.14 | +21° | 路径点为 `(0.23,0.12)→(1.48,1.38)`：**规划在绕开整段楼梯** |
+| 60 | 0.59 | 0.45 | +38° | wz 反号 -0.67 试图纠偏 |
+| 120 | 1.43 | 0.86 | +6° | 机器人已到楼梯右侧边缘（楼梯半宽 0.75） |
+| 140 | 1.39 | 0.65 | +11° | 撞楼梯侧面，z 0.39→0.34，进入 `replan` |
+| 160+ | 1.23 | 0.37 | +49° | 停在楼梯侧壁前，`insufficient free run`（0.3 m）↔ `replan` 循环 |
+
+**楼梯场景几何问题（重要）**：`scenarios.py` 的楼梯是 6 级、每级 0.15 m，止于 x≈3.45 的 0.9 m 高台，**台后是地面，目标 (4.0, 0) 在台下**。因此"爬完楼梯到达目标"在几何上不成立；规划器选择绕行是正确的。机器人随后在楼梯拐角处切角、撞壁。
+
+这不是单纯的阈值问题：要真正测"爬楼梯到目标"，需要让楼梯顶部延伸为平台并把目标放在平台上（场景修改，需单独确认，不得作为让测试通过的手段）。
+
 ### 6b. 只读诊断进展（2026-12-02）
 
 `diag_live --scene slope --steps 500`：
@@ -201,3 +216,69 @@ Set-Location "D:\SUAT\无人机\越障"
 ### 7. 修复与回归
 
 - 尚未开始。按 CLAUDE.md §6.2，禁止直接下调 lethal 阈值或放宽净空检查。
+
+---
+
+## Issue: 机器人静止超过 5 s 后支撑格过期，规划永久失败
+
+- 日期：2026-12-02
+- 场景：`stairs`、`slope`（任何停留超过 `fresh_max_s` 的情况）
+- 模块：`core/pipeline.py`、`core/mapping/elevation.py`
+- 严重程度：`阻断功能`
+- 状态：`已修复待回归`
+- 首次发现的代码版本 / Git commit：`9de1671`
+
+### 1. 预期行为
+
+机器人即使在原地停留，也始终能够从自身所在格重新规划。
+
+### 2. 实际行为
+
+`diag_live --explain-start`（stairs，300 步）：
+
+```
+cost=inf free=False lethal=False clearance=1.50
+slope=8.8 rise=0.007 drop=0.010 rough=0.004
+elev hits=44 age=5.12 s (fresh_max=5.0) var=0.0001 known=False
+```
+
+不是 lethal、不是净空——只是 **`known_mask` 的时效判定失败**。`_seed_under_robot` 只对 `hits < min_hits` 的格子写入，已观测/已种子的格子时间戳永不刷新，5 s 后 `age` 超限，`free=False` → `cost=inf` → `_make_plan` 在起点检查直接返回 None。
+
+### 3. 根因（已证实）
+
+- `elevation.known_mask`：`age < fresh_max_s` 是硬条件（`elevation.py:186`）；
+- `pipeline._seed_under_robot`：`todo = inside & (hits < min_hits)`（`pipeline.py:166`）；
+- 机器人停下后自身格不再被观测，也不满足 `hits < min_hits`，时间戳冻结 → 5 s 后过期。
+
+注意：这是"无法重新起步"的根因，**不是** stairs 场景最初停下的原因（见 6a 时间线：先绕行撞壁，5 s 后才过期，过期把暂时失败变成永久失败）。
+
+### 4. 修复（commit `a397e41`）
+
+`pipeline.py` 新增显式的机器人局部支撑域：
+
+- `_support_region(pose)`：与种子完全相同的几何（0.55 m 圆盘 + 0.95×0.30 m 前向矩形）；
+- `_apply_support_to_cost(cost, lethal, pose)`：每个 tick 把支撑域内**未知且非 lethal**的格子置为平地代价 `1.0`；
+- `_seed_under_robot` 复用 `_support_region`，两处几何不会分叉。
+
+语义边界：不修改 `last_update_ns`（保持"观测时间"契约）；不清除 lethal（台阶/落差仍关闭）；只在机器人局部、随位姿每 tick 重新声明的范围内生效。
+
+### 5. 验证
+
+- 新增测试：
+  - `test_support_keeps_start_plannable_while_stationary`
+  - `test_support_does_not_open_distant_unknown`
+  - `test_support_does_not_clear_lethal`
+- 全量单测：**187 passed**
+- 场景回归：`flat` 235 步、`narrow` 297 步、`obstacle` 236 步，均 `reached=True`，与修复前一致
+- `stairs`：不再出现 `start_finite=False`；但仍在楼梯侧壁前因 `insufficient free run` ↔ `replan` 循环停住（见 6a，属于另一个问题）
+- `slope`：仍在坡脚停住（运动策略问题，见下）
+
+### 6. 关闭条件
+
+- [x] 原始问题可稳定复现（`age=5.12 > 5.0`，`cost=inf`）
+- [x] 根因有证据支持
+- [x] 修复针对根因
+- [x] 新增回归测试
+- [x] 三场景回归通过
+- [ ] 独立审查（待提交）
+- [x] 剩余风险已记录：支撑域把前向 0.87–0.95 m 的可见环带也纳入"假定平地"；真实台阶若在该范围内且未被 lethal 判据捕获，仍可能被规划穿过。该假设与种子假设同源，已在本 Issue 中声明。
