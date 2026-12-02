@@ -29,6 +29,23 @@ from terrain_nav.core.planning.footprint import FootprintSpec  # noqa: E402
 from terrain_nav.sim.run_sim import CAMERA_T, PIPE_CFG, robot_pose  # noqa: E402
 
 
+def _lsq_slope_deg(hf: np.ndarray, r: int, c: int, n: int, res: float) -> float:
+    """Production-equivalent nxn least-squares plane fit slope at (r, c)."""
+    half = n // 2
+    if r - half < 0 or c - half < 0 or r + half + 1 > hf.shape[0] or c + half + 1 > hf.shape[1]:
+        return float("nan")
+    patch = hf[r - half: r + half + 1, c - half: c + half + 1]
+    if not np.all(np.isfinite(patch)):
+        return float("nan")
+    idx = np.arange(-half, half + 1, dtype=float)
+    dxk = np.tile(idx[None, :], (n, 1))
+    dyk = np.tile(idx[:, None], (1, n))
+    den = n * float(np.sum(idx ** 2))
+    gx = float((dxk * patch).sum()) / den
+    gy = float((dyk * patch).sum()) / den
+    return float(np.degrees(np.arctan(np.hypot(gx / res, gy / res))))
+
+
 def _time_it(fn) -> float:
     import time as _t
 
@@ -269,30 +286,31 @@ def main() -> int:
                 print(f"  d={d:.2f} OUT OF BOUNDS")
                 break
             if not free[r, c]:
-                # multi-scale check: 3x3 vs 5x5 plane fit on the filled surface
+                # production-equivalent multi-scale fit on the same filtered surface
                 from scipy.ndimage import median_filter
 
-                hf, okf = pipe.elev._filled()
-                r0, r1 = max(0, r - 2), min(hf.shape[0], r + 3)
-                c0, c1 = max(0, c - 2), min(hf.shape[1], c + 3)
-
-                def _fit(rr0, rr1, cc0, cc1):
-                    patch = median_filter(hf, size=5)[rr0:rr1, cc0:cc1]
-                    if patch.shape[0] < 3 or patch.shape[1] < 3 or not np.all(np.isfinite(patch)):
-                        return float("nan")
-                    gy, gx = np.gradient(patch, pipe.elev.params.resolution)
-                    return float(np.degrees(np.arctan(np.hypot(gx.mean(), gy.mean()))))
-
-                s3 = _fit(max(0, r - 1), min(hf.shape[0], r + 2), max(0, c - 1), min(hf.shape[1], c + 2))
-                s5 = _fit(r0, r1, c0, c1)
+                hf, _ = pipe.elev._filled()
+                hf = median_filter(hf, size=5, mode="nearest")
+                res_e = pipe.elev.params.resolution
+                s3 = _lsq_slope_deg(hf, r, c, 3, res_e)
+                s5 = _lsq_slope_deg(hf, r, c, 5, res_e)
+                s7 = _lsq_slope_deg(hf, r, c, 7, res_e)
                 print(
                     f"  first blocked d={d:.2f} rc=({r},{c}) cost={cost[r, c]:.2f} "
                     f"free={bool(free[r, c])} lethal={bool(res.lethal[r, c])} "
                     f"clearance={clr_e[r, c]:.2f} known={bool(pipe.elev.known_mask(now)[r, c])} "
                     f"h={pipe.elev.h[r, c]:+.3f} slope={res.slope_deg[r, c]:.1f} "
                     f"rise={res.step_rise[r, c]:.3f} drop={res.step_drop[r, c]:.3f} "
-                    f"rough={res.roughness[r, c]:.3f} slope3={s3:.1f} slope5={s5:.1f}"
+                    f"rough={res.roughness[r, c]:.3f} "
+                    f"slope3={s3:.1f} slope5={s5:.1f} slope7={s7:.1f}"
                 )
+                print("  coarse slope across the staircase (y=0.5, x=1.4..3.4):")
+                for xx in np.arange(1.4, 3.41, 0.2):
+                    rr_, cc_ = pipe._world_to_elev_rc(np.array([[xx, 0.5]]))[0]
+                    print(
+                        f"    x={xx:+.1f} slope3={_lsq_slope_deg(hf, int(rr_), int(cc_), 3, res_e):5.1f} "
+                        f"slope7={_lsq_slope_deg(hf, int(rr_), int(cc_), 7, res_e):5.1f}"
+                    )
                 break
             d += 0.05
         else:

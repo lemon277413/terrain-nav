@@ -135,6 +135,13 @@ cannot distinguish this climbable staircase from a real 35 deg slope.
 Ruled out:
 
 * Multi-scale (3x3 vs 5x5) disagreement as a discriminator -- the two agree.
+* **Coarse-scale gate (7x7)**: measured with a production-equivalent least-squares
+  fit on the same 5x5 median-filtered surface. At the blocking cell the values
+  are 3x3 = 40.3 deg, 5x5 = 36.8 deg, **7x7 = 30.6 deg** -- still above the
+  28 deg lethal threshold, so the gate would not suppress the cell it targets.
+  Across the staircase (y = 0.5, x = 1.4..3.4) the 7x7 slope samples 19.4-50.2 deg
+  and several cells exceed 28 deg. The coarse-gate plan was rejected by its own
+  hard gate; no code was changed.
 * Lowering `step_soft_m` or wiring the old `slope_suppress_step_m = 0.02` --
   0.02 would suppress every slope above 21.8 deg, including legitimate
   28-30 deg ramps. The dead field was removed; do not re-add it.
