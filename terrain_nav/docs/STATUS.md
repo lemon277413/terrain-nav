@@ -29,7 +29,7 @@
 | narrow | **reached** | 297 | was frozen mid-session; fixed by `PLAN_WEIGHT=8` |
 | obstacle | **reached** | 236 | was frozen at the start; root cause chain in `AGENT_DEBUG_LOG.md` §6c |
 | slope | not reached | — | stops at x≈1.49 m at the ramp foot, FSM stays `navigate` and commands continue (no planning deadlock); the body does not advance. Measured at 6°/9°/12° and 0.41–1.0 m/s: the policy stumbles at the ramp foot (z drops ~0.10 m, pitch ±20°) and cannot sustain the climb |
-| stairs | not reached | — | **scene geometry issue**: the 6×0.15 m stair run dead-ends at 0.9 m and the goal (4.0, 0) is on the floor beyond, so the direct route is impassable; the planner correctly detours around the side, then the robot clips the stair corner and loops on the follower veto `insufficient free run` |
+| stairs | not reached | — | two separate issues: (a) the 6×0.15 m stair run dead-ends at 0.9 m and the goal (4.0, 0) is on the floor beyond, so the direct route is geometrically impassable; (b) the climbable staircase is aliased into a ~35° slope by the fused 5 cm elevation + 5×5 median filter (errata E11), producing a spurious lethal cell at the corner that blocks the detour and trips the follower veto |
 
 ## 2026-12-02 fixes (all in `core/pipeline.py`)
 

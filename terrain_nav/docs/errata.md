@@ -116,6 +116,36 @@ query still exhausts the budget.
 Covered by the existing `tests/test_astar.py` contract (unreachable and
 corner-rule cases still return `None`).
 
+## E11. A 0.15 m staircase is aliased into a ~35 deg slope
+
+Measured on the `stairs` scene at the blocking cell rc=(69,71):
+
+```
+h=+0.016  slope=38.0 deg (3x3)  slope5=35.1 deg (5x5)
+rise=0.057  drop=0.003  rough=0.035
+```
+
+The staircase is 0.15 m rise / 0.30 m tread (26.6 deg average), with risers
+inside the 16 cm step rating. But the fused elevation surface plus the 5x5
+median filter smear each riser over 2-3 cells: the per-cell rise reads 0.057 m
+(just below `step_soft_m = 0.06`, so slope suppression does not engage) and the
+local slope reads 35-38 deg at both 3x3 and 5x5 scales. The map therefore
+cannot distinguish this climbable staircase from a real 35 deg slope.
+
+Ruled out:
+
+* Multi-scale (3x3 vs 5x5) disagreement as a discriminator -- the two agree.
+* Lowering `step_soft_m` or wiring the old `slope_suppress_step_m = 0.02` --
+  0.02 would suppress every slope above 21.8 deg, including legitimate
+  28-30 deg ramps. The dead field was removed; do not re-add it.
+
+This is a representation limitation, not a threshold bug. Fixing it needs a
+representation change (raw/multi-cell step detection, a period-aware >= 7x7 fit
+with edge-safe logic, or staircase structure detection) and its own test set
+(see `AGENT_DEBUG_LOG.md`). The `stairs` scene also dead-ends at 0.9 m with the
+goal on the floor beyond, so it cannot validate a climbing fix until its
+geometry is corrected.
+
 ## E4. ONNX download can silently produce a 0-byte file
 
 `Invoke-WebRequest` exited 0 and produced a 0-byte file when the connection to
