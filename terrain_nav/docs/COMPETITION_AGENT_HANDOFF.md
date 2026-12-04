@@ -46,3 +46,5 @@ $p = 'terrain_nav/runs/competition_baseline/platform_rise20_v3'
 细节见 [训练 SPEC](COMPETITION_TRAINING_SPEC.md)、[阶段 A 基线与平台结果](COMPETITION_TRAINING_BASELINE.md) 和 [场地参数](COMPETITION_TERRAIN.md)。
 
 平台落脚与 90° 转向的复验见 [COMPETITION_PLATFORM_FIX.md](COMPETITION_PLATFORM_FIX.md)：右脚登台 28/28 段稳定；居中 20/20 次换足后，原厂策略完成 90° 转向（`passed=True`，航向误差 4.09°）。
+
+`competition_wood` 的连续链路见 [COMPETITION_WOOD.md](COMPETITION_WOOD.md)：登台 28/28、平台居中 40/40、90° 转向通过、复合坡道 0.75/1.0 m/s 下行通过；**完整 20 次链路留出 18/20**（2 个已验证入口 ×5 转向速率 ×2 档速度）。关键修复是居中脚本前右足目标符号（`+0.16 → -0.16`）。入口横移包线仍窄（`0/+0.02` 通过，`±0.01/-0.02/+0.03` 失败），若要求 20 个不同入口姿态，需要新的到达姿态归一化控制器。
