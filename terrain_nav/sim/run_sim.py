@@ -29,7 +29,7 @@ from terrain_nav.adapters.sim_mujoco.model import (  # noqa: E402
     camera_extrinsics,
 )
 from terrain_nav.adapters.sim_mujoco.scenarios import SCENES, compile_scene  # noqa: E402
-from terrain_nav.core.perception.depth import backproject, body_to_world, optical_to_body  # noqa: E402
+from terrain_nav.core.perception.depth import backproject, optical_to_body  # noqa: E402
 from terrain_nav.core.pipeline import NavigationPipeline, PipelineConfig  # noqa: E402
 from terrain_nav.core.planning.footprint import FootprintSpec  # noqa: E402
 from terrain_nav.core.safety.state_machine import State  # noqa: E402
@@ -52,6 +52,16 @@ def yaw_from_quat(quat_wxyz: np.ndarray) -> float:
 
 def robot_pose(data) -> np.ndarray:
     return np.array([float(data.qpos[0]), float(data.qpos[1]), yaw_from_quat(np.asarray(data.qpos[3:7]))])
+
+
+def body_points_to_world(points_body: np.ndarray, qpos: np.ndarray) -> np.ndarray:
+    """Project body-frame points with the full free-joint attitude.
+
+    MuJoCo stores the base orientation in ``qpos[3:7]`` as a wxyz quaternion;
+    row vectors transform as ``p_world = p_body @ R.T + qpos[:3]``.
+    """
+    qpos = np.asarray(qpos, dtype=float)
+    return np.asarray(points_body, dtype=float) @ quat_to_matrix(qpos[3:7]).T + qpos[:3]
 
 
 def run(
@@ -98,7 +108,7 @@ def run(
                 pts_opt = backproject(depth, K, min_range=0.25, max_range=5.0)
                 if len(pts_opt):
                     pts_body = optical_to_body(pts_opt, CAMERA_T)
-                    pts_world = body_to_world(pts_body, pose, height=float(data.qpos[2]))
+                    pts_world = body_points_to_world(pts_body, data.qpos[:7])
                 else:
                     pts_world = np.zeros((0, 3))
             else:

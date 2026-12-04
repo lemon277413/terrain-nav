@@ -17,7 +17,7 @@ import numpy as np
 
 from terrain_nav.adapters.sim_mujoco.model import ROBOT_XML, _add_camera
 
-SCENES = ("flat", "slope", "stairs", "obstacle", "narrow", "goal")
+SCENES = ("flat", "slope", "stairs", "stairs_symmetric", "obstacle", "narrow", "goal")
 
 
 @dataclass(frozen=True)
@@ -90,7 +90,7 @@ def build_spec(kind: str, params: SceneParams | None = None) -> mujoco.MjSpec:
             rgba=(0.4, 0.45, 0.4, 1.0),
         )
 
-    elif kind == "stairs":
+    elif kind in ("stairs", "stairs_symmetric"):
         for i in range(p.stair_count):
             h = (i + 1) * p.stair_rise
             _box(
@@ -111,6 +111,13 @@ def build_spec(kind: str, params: SceneParams | None = None) -> mujoco.MjSpec:
             size=(p.stair_platform_length / 2.0, p.stair_width / 2.0, top_h / 2.0),
             rgba=(0.45, 0.4, 0.35, 1.0),
         )
+        if kind == "stairs_symmetric":
+            descent_start = x_start + p.stair_platform_length
+            for i in range(p.stair_count):
+                height = (p.stair_count - i) * p.stair_rise
+                _box(spec, pos=(descent_start + (i + .5) * p.stair_tread, 0., height / 2.),
+                     size=(p.stair_tread / 2., p.stair_width / 2., height / 2.),
+                     rgba=(0.45, 0.4, 0.35, 1.0))
 
     elif kind == "obstacle":
         rng = np.random.default_rng(p.obstacle_seed)
@@ -165,4 +172,11 @@ def scene_height_at(kind: str, x: float, params: SceneParams | None = None) -> f
         if i >= p.stair_count:
             return float(p.stair_count * p.stair_rise)
         return float((i + 1) * p.stair_rise)
+    if kind == "stairs_symmetric":
+        ascent_length = p.stair_count * p.stair_tread
+        total_length = 2 * ascent_length + p.stair_platform_length
+        if dx >= total_length:
+            return 0.0
+        from_edge = min(dx, total_length - dx)
+        return float(min(int(from_edge // p.stair_tread) + 1, p.stair_count) * p.stair_rise)
     return 0.0

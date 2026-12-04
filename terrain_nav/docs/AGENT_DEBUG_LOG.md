@@ -462,3 +462,176 @@ blocked mask 每帧变化
 
 验证：196 项单元/集成测试通过；MuJoCo 相机几何 6/6；`flat` 235、
 `narrow` 296、`obstacle` 237 步到达；`slope`、`stairs` 500 步未到达。
+
+## Issue: `slope` 原坡脚的局部坡度否决与坡内推进不足
+
+- 状态：诊断复现，原场景仍未到达。生产基线 `04f015d`。
+- 最小闭环复现：`python -m terrain_nav.sim.run_sim --scene slope --steps 500 --diagnostics-jsonl terrain_nav/runs/slope_speed_nav_unwrapped.jsonl`。两次闭环均停在 x=1.258 m，记录 401 次 `insufficient free run`。
+- 首次否决位于 tick 97。前向射线在 0.30 m 处击中坡脚栅格 (70,59)，它在地图上已知、未被 3D 净空层拦截，唯一触发 lethal 的指标是坡度 32.45°。解析几何在同一栅格生成 29.42°，也能复现分类。绕过规划的运动能力测试表明，0.5 m/s 在坡内已有步态后也无法维持正向推进。
+- 与历史 x≈1.85 m 轨迹首次分叉的搜索结果、速度扫描、地图判据和齐平闭环对照见 [能力报告 §4.5–4.6](SIM_POLICY_CAPABILITY_GAP.md#46-闭环速度与第一个否决点)。
+
+### 全姿态工作树复测
+
+- 原始 12° 坡从官方入口运行 500 步，最终位置 (3.582, 0.865) m，距离目标 0.961 m，未到达。在隔离对照中，将路线约束到坡中线可消除侧绕。原 ONNX 按实际路径限速执行时在坡脚停滞。较高速的实验命令可以越过坡脚，制动表现随起始状态变化。
+- 独立足端支撑控制在相同物理场景从 x=0 连续爬坡，253.60 s 后停在 (3.8627, 0.0041) m。连续三秒保持四足承重，位置误差 ≤0.1374 m、航向误差 ≤0.4483°、速度 ≤0.00438 m/s。复跑两份原始日志逐字节相同。
+- 隔离控制器读取仿真几何和接触力，使用独立求解的起始站姿。它没有接入正式导航。凭历史深度帧可回查全部 62 个坡面落点，按步采样其中 61 个最近一次直接观测已超过现有高程图的 5 s 新鲜度门限。当前数据仅支持隔离物理可行性结论。
+- 命令、数据和 44.8 s 视频见 `terrain_nav/runs/codex_mujoco_attitude/CODEX_ACCEPTANCE.md`。本次 196 项单元和集成测试通过。
+
+### 慢速爬坡轨迹的正式管线回放
+
+- 场景为原始 12° 坡，使用已验证的连续爬坡轨迹重渲染深度。每约 0.40 s 调用原正式管线。输出仅记录，机器人位姿取自回放。
+- 第一个导致进入 REPLAN 的跟踪器否决发生于仿真 127.485 s、机身 x=2.285 m。原因为 `insufficient free run`，正前方自由距离 0.25 m。
+- x≥2.6 m 的 217 个采样均处于 REPLAN。其中 5 个无计划，212 个持有短于 1.0 m 的计划，最长 0.683 m。当前 `MIN_PLAN_LENGTH` 同时用于 MAP_BUILD 就绪和 REPLAN 恢复。晚段即使规划状态为 `ok`，短计划仍不会恢复出令。
+- 此结果用于定位恢复条件与短计划的关系。尚需用原跟踪器和碰撞、制动判据核对这些短计划可否执行。
+
+最终对照保留原跟踪及安全判据。280 个短计划中仅 6 个产生前向提议，6 个均无法通过足迹和制动距离复核。同一批数据把管线时钟缩到 1/5，第一处否决位置和坡内持续无命令现象未变。只改用支撑足估计地高后，x≥2.6 m 的相同 217 个采样有 165 次出令。第一处否决移至 x=3.630 m，当时距局部目标约 0.246 m，触发局部到达条件，距全局目标仍约 0.373 m。结果及指令见 `terrain_nav/runs/codex_mujoco_attitude/CODEX_ACCEPTANCE.md`。
+
+在更快的 164 s 实测轨迹上复核，支撑足地高配合深度坡脚中间点消除了起步侧绕，近坡顶仍在 x≈3.64 m 首次否决。之后前向射线在 x≈3.922–3.937 m 命中未知高程格，通行性标为 lethal，3D 净空层未否决。真实坡顶 x≈3.941 m。隔离实时深度控制进一步在 127.32 s 到达并停驻，仍需验证正式链路如何选择和执行最后一段支撑内停驻。
+
+终点转移分段发送已独立验证。原始场景从起点到实际 x=3.609 m 的支撑状态后，经过逐点验证和限速的停驻参考通过现有 MotionLink 发送，最终位置 (3.8669, 0.0037) m，连续三秒满足四足承重及误差、速度判据。七种停止时点和发送状态均实现保持，最大中断后位移 1.93 cm，含当前片段剩余 0.10 s。前段爬坡仍由隔离后端执行，正式管线如何到达这组支撑状态仍待闭环验证。
+
+首个实时闭环使用正式导航、原 MotionLink 和隔离足端后端。原启动门限满足后才启用坡脚中间点。带参考限速的实跑 596 个正向片段均符合平面路程预算，在 x=3.605 m、前向自由距离 0.30 m 进入 REPLAN；原跟踪器最小非零速度的制动距离为 0.342 m。保持原停止语义，四足稳定，停止后最大位移 1.05 cm。独立摆动中止分支从同类拒绝时返回已承重落点，最大位移 1.25 cm。原目标尚未达到。
+
+从原点实时闭环复跑后，已在 x=3.528 m 摆好停驻足位。在现有授权下开始终点转移，x=3.603 m 时因同一制动门限拒绝，零指令后漂移不超过 0.663 cm。同一站姿单独初始化后，隔离终点控制可达到目标容差。正式接入缺少适用于四足原地承重转移的运动授权，单独回放的 Docking 状态也不能验证三秒联合停驻条件。
+
+另核查保持原制动门限的斜向路线。按实际平移方向加密搜索并保留原 3D 足迹，从拒绝姿态的重建地图找到 67 节点候选，末点 (3.853, -0.010) m、航向 0°，67 个节点均有独立静力支撑。实测末态初始化后的隔离控制完成转向和约 0.072 m 的首段斜移，末点 (3.628, -0.023) m，最高力矩 82.4%，仍需把实测动作与实时导航发出的转向及前进指令接上。正式管线与制动门限均未改变。
+
+正式跟踪器将旧斜向轨迹的 61 个动作全部判为局部到达，单独把容差设为 0.15 m 的离线对照也仅得到 5 个相符指令。用实测转身后的 121 帧更新原 5 cm 高程图再规划，新的 29 个节点末点误差 0.1270 m，展开站姿搜索后均通过独立静力检查。首段转向和斜移通过 MotionLink。临近坡沿的连续转身仍缺可执行的换足衔接，仍未通过正式原始场景。
+
+对 x=3.8655 m 的退后转身点做连续物理对照。独立初始化时通过的小角度动作在同一状态连续执行时不能稳定拼接。第一段漂到 x=3.9414 m 时已未保持四足，第二段在 x=3.9586 m 仅剩两足承重并中止。坡顶转身的下一项验证是动态支撑及终点接近方向的联合约束。
+
+固定航向候选用原制动和足迹规则筛选，新增每段重算实测四足支撑的隔离物理对照。先调整后足再安排前足后，从记录姿态连续 9 段到 (3.84494, 0.00910) m，最小实测终点误差 0.15531 m。前足后移量与剩余机身可达距离近似等量；将转移段加长或改变末姿俯仰未解决。正式实时闭环和终点三秒停驻仍未通过。
+
+坡沿停驻对照已复现。沿用最后的转移参考后，从实测闭环停止姿态初始化的隔离动作在终点圈内连续满足位置、速度、航向和接触要求 2.80 s；同起点按实测足位重建停驻参考为 0.72 s。保持阶段下坡回退分别为 1.08 cm 与 3.41 cm，沿用参考时峰值力矩达到限值的 99.8%，后足末帧载荷约 1.88 N 与 4.03 N。三秒停驻与正式导航仍未通过。下一项诊断区分力矩饱和、前足沿坡滑移与后足卸载的先后关系。数据和验收口径见 `terrain_nav/runs/codex_mujoco_attitude/CODEX_ACCEPTANCE.md`。
+
+坡沿的前足位移先于力矩饱和。沿用最后转移参考时，前足达到 5 mm 位移在 0.515 s，越出目标圈在 2.80 s，首次超过 95% 力矩在 3.32 s。仅在隔离诊断副本中提高切向接触阻抗可把前足接触材料点沿坡速度约减半。保持原场景及制动、足迹规则，细化最后转移的参考点 (3.864, 0.004) m，连续复跑在隔离停驻阶段得到 3.78 s 的四足承重和联合容差窗口。至 4.30 s 时一只后足失载且位置误差回升至 0.15166 m，最后三秒脚本判据仍失败。正式导航闭环仍未通过。复现脚本与日志位置见 `terrain_nav/runs/codex_mujoco_attitude/CODEX_ACCEPTANCE.md`。
+
+坡沿半段停留及末点细化在原场景隔离复跑中将联合停驻窗口延长至 4.135 s。最后三秒保持四足，但最大位置误差 0.150463 m，仍未通过。原 MotionLink 的斜移对照确认 5 段非零命令均在行程预算内，两次制动拒绝均发出 pending_stop 零指令，末态 x=3.74080 m、四足接触。否决发生在实测位置至参考末点的连线扫描，最小自由距离 0.30 m。只查起点时，命令方向和实际运动方向自由距离分别为 0.40 m 和 0.45 m。下一项证据需要把参考轨迹、跟踪误差和沿轨迹的制动边界一起核对。正式实时导航仍未通过。
+
+坡沿三片段主动停稳对照已验证。保留制动、足迹和实测行程检查，原 MotionLink 发送 52 个非零片段，有一次制动否决后从四足停稳姿态重规划，最终 x=3.81966 m，距目标 0.1832 m。该末端实测有四足接触，但按原静力判据在实测姿态和参考姿态均 `static_balance`，两前足滑到 x=3.8195 和 3.8380 m。六个末态换足候选无法启动。更早在 x=3.804 m 的隔离分支能把左前足推进 5.60 cm，但机身后退 2.99 cm，右前足后滑 2.09 cm。原闭环地图加入 78 帧后，按同一支撑和偏差筛选求得的最近名义误差仍为 0.14691 m。正式导航仍待验证，下一项是连续执行中提前恢复前足支撑并实测净进度。
+
+坡沿双前足恢复在隔离仿真验证。默认重心转移的两足换位使机身后退 10.46–12.33 cm。按靠前的静力可行姿态选取参考并将重心转移限速至 0.12 m/s 后，右前再左前的次序在两个较早姿态通过。由 x=3.60038 m 实测停姿初始化的后续连续运行，在 x=3.80387 m 开始换足，机身纵向净前移 3.04 mm，两前足前移 5.38 与 1.40 cm。原 MotionLink 前后共发送 62 个非零片段，最大实测行程 0.02165 m。仍因 0.30 m 对 0.342 m 的制动要求，在 x=3.82388 m 四足停下。另一隔离分支进入目标圈并连续满足 3.16 s，最后三秒最大误差 0.15322 m，验收仍失败。当前仍缺保留恢复后足位、在原制动条件下覆盖剩余路线并通过终点停驻的证据。
+
+最新拒绝的 70.21° 斜移，从实测位置到几何坡沿的距离为 0.34429 m，参考末点只有 0.33518 m，低于 0.342 m 要求。原始坡沿 x=3.94121 m、高 0.55934 m，冻结观测的第一拒绝栅格中心 x=3.9375 m。重复前足或先后足再前足都未解决该晚段的完整停驻。复核两套旧局部停驻原始轨迹，17600 个冻结地图足迹采样零失败，两套完整分支最后三秒均达标；14 个中断分支最大停止后位移 0.01927 m。完整分支估计足底接触最小余量为 0.00928 m，需在实时授权中显式处理定位、测距及支撑估计误差。当前正式导航仍拒绝终点动作。相关实验与复现命令见 `terrain_nav/runs/codex_mujoco_attitude/CODEX_ACCEPTANCE.md`。
+
+终点授权输入离线复查。较宽余量的四足停驻分支在 10 mm 平面、2° 航向偏差下，承重接触至坡沿的保守余量为 4.79 mm，未计坡沿估计误差。另一分支下界为 −7.09 mm。重放原前视相机历史和停驻的 42 帧，四足支撑区域始终没有 5 s 内的深度观测；开始停驻时距最近观测约 18–37 s，光轴投影证实支撑点位于近裁剪距离内或相机后方。隔离终点分支全程四足承重，但从实测最后落足起有最多 6.31 cm 的脚位移动。正式授权需要显式验证已承重接触的持续性和累计滑移，或补足可见性，不能将历史地形证据直接等同于实时观测。相关脚本和输出见仿真验收记录。
+
+原相机历史坡沿复核得到左右条带的重复证据 x=3.9400 和 3.9375 m，真实坡沿 x=3.94121 m，仅作离线对照。计入 10 mm 平移和 2° 航向后，原右前足相对历史观测边界仅约 1.07 mm。降低终点参考速度未改变转移前首样本这个约束。保持 0.105 m/s 参考速度，右前落脚参考内收 5 mm 后，从前一迈步记录独立初始化完成整段隔离仿真，名义三秒位置误差 0.13805 m，七个中断分支最大位移 0.01377 m，历史边界对照的最小余量约 6.97 mm。当前正式导航终点授权保持不变，近场观测盲区和承重证据如何接入仍待验证。
+
+右前落脚内收 5 mm 后，从原点、实时深度导航与原 MotionLink 连续复跑。已摆妥站姿，627 个非零片段的行程均未超预算。原制动在 x=3.60489 m 以 0.30 m 自由距离拒绝终点转移，四足停稳，最大漂移 6.77 mm。隔离分支迟发停止对照发现持续站立失稳：正常停止、TTL、保护停止、急停及无中断延长驻留的首次右后足卸载均为转移开始 11.465 s 后；保护停止分支随后两后足失载，隔离仿真中止。首次卸载前两个前足各后滑约 7.4 cm，机身仅下滑约 8.45 mm，力矩触及上限。按滑移后的实测足位，在目标圈前缘的 3.850–3.863 m 扫描所有本次候选姿态均遇到 `static_balance`，退到 x=3.845 m 才恢复候选。正式终点授权仍未接入，任何接入试验须涵盖此持续停驻风险。
+
+持续承重预摆对照。保持机身参考 x≤3.56 m 后，两种顺序均不能把双后足摆到 x=3.52 m；x=3.50 m 仅右后先移完成，两前两后整体摆妥后，隔离终点最后三秒位置误差 0.14704 m，但失去四足支撑。x=3.47 m 保有四足，末三秒位置误差 0.15845 m。按实测落足、目标圈下坡侧边界和 54 组高度俯仰姿态采样，内收右前足长驻留试验与 3.50 m 后足试验分别在首次卸载前 4.185 s、3.555 s 已失去静态可行候选。另一隔离试验静态失效后直到记录结束未卸载，故该判据只能提示静态支撑储备不足。尚未验证同时满足原预摆限制与持续停驻的控制分支。脚本与原始记录见 `CODEX_ACCEPTANCE.md`。
+
+## 对称楼梯第一轮仿真
+
+- `stairs_symmetric` 在原上楼和顶平台之后加镜像下楼。第一轮用 6.4 cm 阶高、30 cm 踏面、1.5 m 宽、六级和 1.9 m 平台，以下楼出口后的 x=7.65 m 为目标。尺寸为当前仿真假设，比赛尺寸待确认。新增几何回归对两侧各级、平台和出口地面核对解析高度与 MuJoCo 射线高度。既有 `stairs` 的 6.4 cm 录像配置复跑末位姿与录像记录一致。
+- 从相同五组起始姿态比较上楼。录像命令族通过 1/5，0.85 m/s 登梯、首阶减速、确认承重暂停均通过 0/5。原策略失败包括侧向出界、姿态超限和停滞；成功组也有立面接触。对照不支持把整个上楼阶段降速作为可靠修复。
+- 从地面连续完整上楼下楼，整程始终用 1.20 m/s 意图的基线登梯后能下到地面，但越过了终点容差。进入下楼前切到 0.65 m/s 后，中心初始姿态完整通过一次。仿真 21.40 s，末三秒四足在地面，最大位置误差 0.10388 m，最大航向误差 4.00°，最大速度 0.0500 m/s 以下。平台初始化五组偏差单独复跑，下楼降速 5/5，原速度组 0/5；原速度组以末端越过容差为主。此处调用原厂策略并由实验脚本发指令，正式导航未接入。
+- 从顶平台独立初始化的明确下一级目标，左右前足和三组横向偏差各跑探脚有／无对照，踏面高度准确时共 12/12 完成第一只前足承重。随后连续换两只前足均承重，尝试直接跨阶落后足时原静态查找无候选。探脚下探的仿真承重判断来自真实接触记录，落脚目标使用场景几何，尚未验证实时深度识别。
+
+```powershell
+$d = 'terrain_nav/runs/codex_mujoco_attitude'
+foreach ($assistTrial in ('ascent','descent','descent_chain','descent_prestep','stock_roundtrip','stock_descent')) {
+    python -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_roundtrip_phase1 $assistTrial "$d/stairs_symmetric_phase1_$assistTrial.json"
+}
+python -m pytest terrain_nav/tests -q -p no:cacheprovider
+```
+
+当前已复核 197 项单元和集成测试通过。诊断输出保存于 `terrain_nav/runs/codex_mujoco_attitude/`。
+
+进一步的单级探脚对照中，保持原参考，独立把目标踏面的实物碰撞几何降低 6 或 10 mm 来模拟高程高估。探脚分支 300 个下探样本均触发按力反馈，但实际最低使足心比无探脚分支降低约 1.75 mm，四个分支均未建立目标足的踏面接触，机身留在支撑姿态。仅用向下力偏置的方案由此不能覆盖这两档观测误差。两前足下阶后，加入后足在上一级向前补步，两种前足次序均完成第一只后足补步，第二只仍无静态候选。下一项是用明确有界的足端位移搜索触地，并检验后足移重，当前无需据此从零训练整个运动策略。
+
+```powershell
+$d = 'terrain_nav/runs/codex_mujoco_attitude'
+python -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_roundtrip_phase1 probe_drop "$d/stairs_symmetric_phase1_probe_drop.json"
+```
+
+## 首阶无立面撞击与有界下探
+
+- 下探试验在三足实测支撑、目标踏面内部约束下，以 24 mm/s 下移探脚参考，最多 18 mm。检查关节范围、保留原力矩分配；检测到拟落踏面承重后停止加深，仍用最后 50 个积分样本验收四足承重和速度。6 mm 的踏面向下误差在 7.92 mm 指令位移时确认接触；10 mm 的三个横向初始位置均在 11.88 mm 时确认接触。28 mm 负例没有触地，返回 `probe_no_touchdown`。所有分支都未记录到立面接触。使用仿真接触读数、踏面几何和隔离控制器，未改变正式导航命令。
+- 在 6.4 cm 对称楼梯下部，从独立的近首阶站姿执行前足抬高、越过立面、垂直落脚。两种前足先后次序都完成双前足承重，全程每 5 ms 检查未出现大于 1 N 的立面接触。加入四足移重、后足在地面补步和分别上踏面后，两种次序均实现四足登上完整首阶，仍无立面接触。直接进入第二级时，第一只前足没有静态可行的换足参考，尚未做到连续上楼。
+- 下楼两只前足承重后，四足保持接触的机身前移可行。直接下后足、先补一只后足再移重，以及前足之前预摆后足，均未得出后足跨首个落差的可行参考。可以继续使用原厂策略的降速下楼作为对照，二者能力口径分开。
+
+```powershell
+$d = 'terrain_nav/runs/codex_mujoco_attitude'
+python -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_roundtrip_phase1 probe_search "$d/stairs_probe_search_v1.json"
+python -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_roundtrip_phase1 ascent_transfer "$d/stairs_ascent_transfer_v1.json"
+python -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_roundtrip_phase1 ascent_multilevel "$d/stairs_ascent_multilevel_v1.json"
+python -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_roundtrip_phase1 descent_interleave "$d/stairs_descent_interleave_v1.json"
+python -m pytest terrain_nav/tests -q -p no:cacheprovider
+```
+
+197 项单元和集成测试通过。首阶与探脚是隔离仿真结论，正式导航尚未验收。
+
+第二级接近对照在同一连续首阶轨迹之后，先尝试把前足在第一级踏面内向立面方向补步，再规划上第二级。最先补步也没有满足当前静力约束的参考，未发送动作。记录为 stairs_ascent_multilevel_approach_v1.json。
+
+### 对称楼梯第二阶支撑与下楼后足几何诊断（2026-12-04）
+
+- 复现时，直接上第二阶的 910 个候选都在保持落脚前四足位置的逆运动学检查中失败。第一阶踏面内向前补步的 1092 个候选中，1088 个同样无法维持现有足位，其余 4 个无法平衡。单独改变第二阶的前足落点深度，原姿态范围仍无解。
+- 扩展下沉姿态搜索找到了 22 个满足端点静力约束的上楼候选。以最近目标姿态执行时，机身目标从约 0.482 m 降到 0.422 m，前七段与基线逐项一致。左前足在 41.175 s 接触第二阶，随后左后足在 41.465 s 失去预期踏面支撑，触发 `measured_support_lost`。这次摆腿期间出现执行器饱和，未记录到大于 1 N 的足端立面接触，也未达到第二阶稳定承重。
+- 下楼两组起始顺序均复现左后足无法换到第一层下降踏面。第一组原搜索中，750 个姿态有 133 个无法维持原足位，28 个达不到原足位关节余量，454 个无法达到新足位，135 个存在模型穿透。135 个穿透候选同时出现同侧前后小腿重叠和后小腿穿入落差上方的平台末块。横向改变后足落点 50 mm 可避开前后小腿的重叠，当前姿态范围内仍有台阶穿透或逆运动学失败。各碰撞对按候选计数，同一姿态可以同时包含多个接触对。
+- 上楼摆腿的力矩与实际支持切换可能分别限制稳定落脚。下楼需找到同时满足腿部净空和跨度的后足路径。端点静力筛查覆盖特定姿态和落点网格。
+
+从仓库根目录运行下列诊断。输出文件通过独占创建写入，重复运行时可另选文件名。
+
+```powershell
+$d = 'terrain_nav/runs/codex_mujoco_attitude'
+$env:PATH = 'D:\miniconda\envs\lesson0\Library\bin;' + $env:PATH
+$py = 'D:/miniconda/envs/lesson0/python.exe'
+& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_roundtrip_phase1 ascent_multilevel "$d/ascent_multilevel_posture_v2.json"
+& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_roundtrip_phase1 ascent_multilevel_approach "$d/ascent_multilevel_approach_posture_v2.json"
+& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_roundtrip_phase1 descent_interleave "$d/descent_interleave_posture_v2.json"
+& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_posture_snapshot "$d/ascent_multilevel_posture_v2.json" "$d/ascent_multilevel_snapshot_v2.json"
+& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_posture_snapshot "$d/descent_interleave_posture_v2.json" "$d/descent_interleave_contacts_v3.json" --descent
+& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_roundtrip_phase1 ascent_multilevel_lower_shift "$d/stairs_ascent_lower_shift_v2.json"
+```
+
+#### 后续对照
+
+- 在相同首阶实测状态下，按端点静态扭矩余量排序并继续做完整参考检查。第一个候选在移重参考中无法保持平衡，随后的候选通过并在真实接触仿真中让两只前足、左后足依次在第二阶稳定承重。第 13 段结束时四足踏面为 `[2,2,2,1]`，累计仿真时间 68.180 s。第 14 段右后足筛查 2184 个姿态无解，其中 1126 个产生穿透，均出现同侧前后小腿之间的穿透。此次对照验证了候选选择的效果，所选机身位置和承重分配也有变化。
+- 右后足落点保持纵向位置，向外平移 25 mm 仍无参考，平移 50、75、100 mm 均得到参考。50 mm 扫描的穿透候选从 1126 个降至 11 个，全部来自台阶接触，未再出现前后小腿穿透。静力与参考检查结果须独立于运行中的稳定性验收。
+- 下楼补做了机身俯仰 0°、±6° 和 ±12° 的独立端点筛查，均无可行参考。复核排除了浮点网格造成的重复采样。单独扩展高度的筛查每例有 1200 个姿态，基线为 750 个。
+- 单元及集成测试共 197 项通过。端到端回归使用相同的 500 步上限，`flat` 于 235 步到达，`narrow` 于 289 步到达。
+
+```powershell
+& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_roundtrip_phase1 ascent_multilevel_torque_margin "$d/stairs_ascent_torque_margin_v2.json"
+& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_posture_snapshot "$d/stairs_ascent_torque_margin_v2.json" "$d/ascent_rear_clearance_v2.json" --ascent-rear-scan
+& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_posture_snapshot "$d/descent_interleave_posture_v2.json" "$d/descent_interleave_pitch_v2.json" --descent --pitch-scan
+& $py -m pytest terrain_nav/tests -q -p no:cacheprovider
+& $py -m terrain_nav.sim.run_sim --scene flat --steps 500 --diagnostics-jsonl "$d/stair_posture_regression_flat_v2.jsonl"
+& $py -m terrain_nav.sim.run_sim --scene narrow --steps 500 --diagnostics-jsonl "$d/stair_posture_regression_narrow_v2.jsonl"
+```
+
+右后足向外 50 mm 的动态对照复用了相同的前 13 段，逐帧相符。第 14 段结束时仿真时间 73.920 s，四足均在第二阶承重，末尾稳定窗口满足 50 个连续采样帧。累计从独立近首阶站姿至此，没有检测到超过 1 N 的足端立面接触。第三阶仍在首个左前足换步前中止，2184 个姿态中有 381 个通过端点逆运动学和接触几何检查，随后未通过三足静力平衡。
+
+下楼尝试在低一阶踏面上先让同侧前足前移约 28–109 mm。两个起始顺序的 6 个前足补步参考均成立。在参考的终点重测后足，所有组合都消除了同侧小腿模型重叠，但仍出现后小腿穿入高一阶踏面末块，无法生成完整后足参考。另试在同一实测状态先挪动另一只后足，三个候选落点都未产生补步参考。对俯仰 6°、12° 同时扩展下沉范围的对照也未找到可行参考。这些结果只适用于采样姿态和当前落点定义。完整上下楼的探脚策略和正式导航尚未验收。
+
+```powershell
+& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_roundtrip_phase1 ascent_multilevel_rear_clearance "$d/stairs_ascent_rear_clearance_v2.json"
+& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_posture_snapshot "$d/descent_interleave_posture_v2.json" "$d/descent_interleave_forefoot_v3.json" --forefoot-scan
+& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_posture_snapshot "$d/descent_interleave_posture_v2.json" "$d/descent_interleave_rear_stance_v3.json" --rear-stance-scan
+& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_posture_snapshot "$d/descent_interleave_posture_v2.json" "$d/descent_interleave_pitch_height_v2.json" --descent --pitch-height-scan
+```
+
+下楼增加前足补步后的机身前移搜索，将 x 增量上限由 120 mm 扩展到 240 mm。在其中一个起始顺序，三个前足落点各有一个后足端点姿态满足静力筛查，机身位于原基座前方 140 mm。三个参考在后足下降段同一个采样点（第 84 点）仍发生穿透，因此未发送动作。另一个起始顺序仍无可行端点。第三阶上楼的单因素快照中，允许机身后移得到 76 个静力候选并找到完整参考。
+
+```powershell
+& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_posture_snapshot "$d/descent_interleave_posture_v2.json" "$d/descent_interleave_forefoot_forward_v2.json" --forefoot-forward-scan
+& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_posture_snapshot "$d/stairs_ascent_rear_clearance_v2.json" "$d/ascent_third_balance_v2.json" --ascent-balance-scan
+```
+
+第三阶允许运动前向后移重的动态试验中，两只前足稳定踏上第三阶，左后足在第二阶向前补步。到 93.160 s 累计未观测到超过 1 N 的足端立面接触。右后足在第二阶补步的筛查中，359 个候选具备静力端点，但全部在重建当前站姿的首帧失败。用同一实测基座和同一组足位重放，零航向下最大足位误差 3.466 mm，使用实测航向 −0.02008 rad 后误差 0.027 mm，并通过当前四足静力检查。此对照在零滚转和零俯仰的姿态参考下只改变航向。
+
+下楼在通过端点的组合上改变后足摆动路径，保留原落点并把下降开始前的足端悬空目标沿前向增加 30 mm。前足先向前补步到 x=5.665 m 或 5.705 m 时，第一个起始顺序可生成完整后足参考。第二个起始顺序的端点筛查仍无解。
+
+```powershell
+& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_roundtrip_phase1 ascent_multilevel_backshift "$d/stairs_ascent_backshift_v2.json"
+& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_posture_snapshot "$d/stairs_ascent_backshift_v2.json" "$d/ascent_third_handoff_yaw_v3.json" --ascent-handoff-scan
+& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_posture_snapshot "$d/descent_interleave_posture_v2.json" "$d/descent_interleave_hover_v2.json" --descent-hover-scan
+```
+
+两次连续下楼仿真均完成前足向 x=5.665 m 的补步并稳定承重，未检测到大于 1 N 的足端立面接触。以实际补步后的足位重算，第一个起始顺序仍有可行静力端点，但后足下降第 86 个采样点发生穿透。第二个起始顺序仍未得到可行端点。后足未进入执行。静态参考的通过情况对实际补步结束姿态敏感。
+
+```powershell
+& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_stair_roundtrip_phase1 descent_interleave_hover "$d/stairs_descent_hover_v2.json"
+```

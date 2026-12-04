@@ -28,7 +28,7 @@
 | flat | **reached** | 235 | no regression after the 2026-12-02 fixes |
 | narrow | **reached** | 296 | was frozen mid-session; fixed by `PLAN_WEIGHT=8` |
 | obstacle | **reached** | 237 | was frozen at the start; root cause chain in `AGENT_DEBUG_LOG.md` §6c |
-| slope | not reached | — | latest standard run reaches x≈1.85 m and body z≈0.51 m but does not reach the goal. Rate-limited transactional replanning reduced replans from 491 to 171; 4 full+fallback timeouts occurred, but only one NAVIGATE tick had no command because safe refresh failures retained the current plan. The robot now starts ascending, so the prior ramp-foot freeze is improved but the scene is not solved. |
+| slope | not reached | 500 | Two current stock-scene runs stopped at x≈1.26 m with 401 forward free-run vetoes. An earlier trajectory reached x≈1.85 m. The first veto in the current trajectory hits a known toe cell marked lethal by the local slope fit. |
 | stairs (capability) | — | — | riser sweep with a constant heading-held command: climbs **0.05 m** risers stepwise (max body z 0.65 m, reaches the top at x 3.38 on a 2.4 m wide run); **0.10 m and 0.15 m fail at the first riser** (max z 0.42–0.47). The sim policy's climbable limit is ~0.05 m, far below the 0.16 m datasheet rating |
 | stairs | not reached | — | scene corrected on 2026-12-02: a 1.9 m platform now continues from the top step, so the goal lies on it (the old run dead-ended in a 0.9 m cliff). Two independent failures remain: (a) the climbable staircase is aliased into a ~35° slope by the fused 5 cm elevation + 5×5 median filter (errata E11), giving a spurious lethal cell at the corner; (b) the locomotion policy destabilises on the 0.15 m risers (z drops 0.36→0.16, the same ramp-foot failure as `slope`) |
 
@@ -74,10 +74,12 @@ is not claimed as met.
 
 ## Not working / open
 
-* `slope`: near-per-frame replanning and timeout-induced command loss are reduced,
-  and the robot now starts ascending, but it still stalls before the goal. The
-  remaining failure needs a fresh trace separating path geometry, commanded
-  speed and policy traction on the ramp; it is not claimed as solved.
+* `slope`: the stock toe combines a 12° ramp with a 3.96 cm lip. The first
+  blocked cell reads 32.45° in the current run and 29.42° on noiseless
+  geometry. Separately, direct controller tests at 0.50 m/s reproduced
+  uphill propulsion failure even after a gait was established. The flush-toe
+  diagnostic removed the vetoes but still stalled near x≈3.0 m in 1000 steps.
+  See the [slope capability tests](SIM_POLICY_CAPABILITY_GAP.md#47-只改坡脚几何的闭环对照).
 * `stairs`: stops with a 47° yaw; not yet diagnosed.
 * Footprint validation does not reject an unsafe A* path: `_make_plan` falls
   back to the unsmoothed path when smoothing fails.
