@@ -61,3 +61,8 @@ $env:PYTHONDONTWRITEBYTECODE = '1'
   登台 28/28、居中 40/40、转向 2.78°、下坡通过）。录制工具
   `terrain_nav/tools/day_record_wood_full.py`；只给诊断函数加了可选
   `observe_frame` 钩子，CLI 结果已复跑确认不变。
+- 2026-12-05 00:40：链路脚本提升为受版本管理的
+  `terrain_nav/diagnostics/competition/`（11 个模块 + 20 次留出编排），
+  与 `runs/codex_mujoco_attitude/` 旧副本仅差 import 前缀；新增
+  `requirements.txt`、`REPRODUCE.md`、`tests/test_diagnostics_package.py`。
+  全量测试 216 项通过。

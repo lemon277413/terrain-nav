@@ -28,10 +28,10 @@ import mujoco
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from terrain_nav.runs.codex_mujoco_attitude.audit_competition_platform_center import center
-from terrain_nav.runs.codex_mujoco_attitude.audit_competition_platform_turn import turn_from_state
-from terrain_nav.runs.codex_mujoco_attitude.audit_competition_wood_descent import descend
-from terrain_nav.runs.codex_mujoco_attitude.audit_stair_roundtrip_phase1 import first_descent
+from terrain_nav.diagnostics.competition.audit_competition_platform_center import center
+from terrain_nav.diagnostics.competition.audit_competition_platform_turn import turn_from_state
+from terrain_nav.diagnostics.competition.audit_competition_wood_descent import descend
+from terrain_nav.diagnostics.competition.audit_stair_roundtrip_phase1 import first_descent
 
 FEET = ("左前", "右前", "左后", "右后")
 PHASE_LABELS = {

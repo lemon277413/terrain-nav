@@ -179,28 +179,32 @@ $env:PATH = 'D:\miniconda\envs\lesson0\Library\bin;D:\miniconda\envs\lesson0\Scr
 $py = 'D:/miniconda/envs/lesson0/python.exe'
 $d = 'terrain_nav/runs/competition_wood/platform_arrival_v1'
 
-# 1) 右脚登台（新目录）
-& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_competition_platform `
-  "$d/climb_y000" --scene competition_wood --start-y 0 --rise-limit .02
+# 1) 右脚登台（新目录；--old-climb 是能进入居中的已验证到达站姿，见第 2 节）
+& $py -m terrain_nav.diagnostics.competition.audit_competition_platform `
+  "$d/climb_y000" --scene competition_wood --start-y 0 --old-climb --rise-limit .02
 
 # 2) 平台居中（10 轮 = 40 次换足）
-& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_competition_platform_center `
+& $py -m terrain_nav.diagnostics.competition.audit_competition_platform_center `
   "$d/climb_y000/platform_arrival.json" "$d/center.json" `
   --rounds 10 --step-length .04 --backshift --feet 0 1 2 3 --landing-probe `
   --front-x 2.76 --rear-x 2.59
 
 # 3) 90° 转向（保存转向后检查点）
-& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_competition_platform_turn `
+& $py -m terrain_nav.diagnostics.competition.audit_competition_platform_turn `
   "$d/center_arrival.json" "$d/turn.json" `
   --turn-stop-error .02 --hold-feedback --save-final "$d/turn_arrival.json"
 
 # 4) 复合坡道下行
-& $py -m terrain_nav.runs.codex_mujoco_attitude.audit_competition_wood_descent `
+& $py -m terrain_nav.diagnostics.competition.audit_competition_wood_descent `
   "$d/turn_arrival.json" "$d/descent.json" --speed .75 --hold-ticks 100
 ```
 
-20 次留出入口：`terrain_nav/runs/competition_wood/run_holdout_platform.py`
-（2 个入口 × 5 组居中目标 × 2 档速度）。
+链路脚本随仓库提供在 `terrain_nav/diagnostics/competition/`（本机 `runs/` 下有同名旧副本，
+两者内容一致，只差 import 前缀）。完整复现说明见仓库根目录 `REPRODUCE.md`。
+
+20 次留出编排：`terrain_nav/diagnostics/competition/run_holdout_20_full.py`
+（2 个入口 × 5 个转向速率 × 2 档下坡速度）；平台目标敏感性用
+`terrain_nav/runs/competition_wood/run_holdout_platform.py`（2 入口 × 5 组居中目标 × 2 档速度）。
 
 ## 4b. 全程仿真录像
 
