@@ -111,7 +111,31 @@ $d  = 'terrain_nav/runs/competition_wood/repro'
 一个 MuJoCo 实例连续跑完四阶段，输出 960×540+64 px 信息条、25 fps、2× 回放
 （约 4,900 帧）。任一阶段失败则不出片。`--speed-factor 1` 为实时。
 
-## 5. 已知边界
+## 5. 复现五：整场（competition_course）
+
+`competition_course` 把已验证的四阶段链路和拱洞放进同一个场地：楼梯、平台、坡道与木桥布局
+相同，拱洞放在坡道出口之后的平直跑道上，场地的南侧围挡相应延长。
+
+```powershell
+& $py -m terrain_nav.tools.day_course_full `
+  --summary terrain_nav/runs/claude_followup_goal/course_full_summary.json
+```
+
+一次运行、一个 MuJoCo 模型、一次初始化，依次执行：
+
+1. 右脚先迈登台（28 段）；
+2. 平台居中（10 轮 = 40 次换足）；
+3. 原厂策略 90° 转向；
+4. 复合坡道下行；
+5. 坡道出口后的平地直行，穿过拱洞到终点（原厂策略，0.45 m/s）。
+
+`course_full_summary.json` 里 `climb/center/turn/descent/arch` 各自给出判定；`arch` 段记录
+洞内帧数、最大中心线横偏、出口 y、最低机身高度、是否接触拱洞侧壁。验收：`passed=true`。
+
+单次实测（2026-12-05）：登台 28/28、居中 40/40、转向 2.78°、下坡 `passed`、
+拱洞 121 帧 / 最大横向偏差 0.037 m / 无侧壁接触，整场 `passed=true`。
+
+## 6. 已知边界
 
 - `terrain_nav/runs/` 被 `.gitignore` 排除：历史检查点、原始日志和旧版诊断脚本
   只在开发机磁盘上，不在仓库里。仓库内可复现的是上面第 1–4 节。

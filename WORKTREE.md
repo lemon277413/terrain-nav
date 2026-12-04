@@ -66,3 +66,10 @@ $env:PYTHONDONTWRITEBYTECODE = '1'
   与 `runs/codex_mujoco_attitude/` 旧副本仅差 import 前缀；新增
   `requirements.txt`、`REPRODUCE.md`、`tests/test_diagnostics_package.py`。
   全量测试 216 项通过。
+- 2026-12-05 03:00：拱洞单项回归（`competition_arch` 177 步到达；入口扫描
+  `y=±0.1/±0.2`、偏航 ±10° 共 6 种全部到达）。新增整场场景
+  `competition_course`（四阶段链路 + 坡道出口后的拱洞跑道，南侧围挡延长到 `y=-5.00 m`）
+  与 `terrain_nav/tools/day_course_full.py`：一次初始化连续跑通登台 28/28、居中 40/40、
+  转向 2.78°、坡道下行、穿拱洞（121 帧、最大横向偏差 0.037 m、无侧壁接触），
+  `passed=true`（`runs/claude_followup_goal/course_full_summary.json`）。
+  全量测试 219 项通过。

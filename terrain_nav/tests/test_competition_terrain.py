@@ -58,7 +58,8 @@ def test_stairs_count_includes_platform_and_depth_is_configurable():
     assert hit == (pytest.approx(.15), "stair_1")
 
 
-@pytest.mark.parametrize("kind", ("competition_ramp", "competition_wood", "competition_arena"))
+@pytest.mark.parametrize("kind", ("competition_ramp", "competition_wood", "competition_arena",
+                                  "competition_course"))
 def test_ramp_keeps_fold_heights_and_connects_to_one_platform(kind):
     p = CompetitionParams()
     model, data = _load(_terrain_spec(kind, p))
@@ -87,6 +88,21 @@ def test_arch_has_open_ends_original_floor_and_roof_clearance():
     assert roof == pytest.approx(.75, abs=2e-6)
     assert roof_name.startswith("arch_roof_")
     assert _ray(model, data, (1.45, 0., .25), (0., 1., 0.)) == (pytest.approx(.45), "arch_wall_north")
+
+
+def test_course_arch_opens_along_the_finish_runway():
+    p = CompetitionParams()
+    model, data = _load(_terrain_spec("competition_course", p))
+    y = p.course_arch_entrance[1] - p.arch_depth / 2
+    # Side walls stand left/right of the runway, not across it.
+    assert _ray(model, data, (p.course_arch_entrance[0], y, .25), (1., 0., 0.)) == (
+        pytest.approx(.45), "arch_wall_east")
+    assert _ray(model, data, (p.course_arch_entrance[0], y, .25), (-1., 0., 0.)) == (
+        pytest.approx(.45), "arch_wall_west")
+    # Roof clearance and the extended south fence behind the exit.
+    roof, roof_name = _ray(model, data, (p.course_arch_entrance[0], y, .10), (0., 0., 1.))
+    assert roof == pytest.approx(.75, abs=2e-6) and roof_name.startswith("arch_roof_")
+    assert _ray(model, data, (2.75, -4.5, .25), (0., -1., 0.))[1] == "fence_south"
 
 
 def test_arena_divider_turning_gap_and_variable_fence_height():

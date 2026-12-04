@@ -8,8 +8,8 @@
 > - **仅仿真、仅导航层。** `adapters/dobot/` 为空，没有实机结果；步态、爬楼与运动控制由厂商
 >   `policy_1.onnx` 策略负责，本仓库负责建图、规划、速度命令和安全停止。
 > - **两条路径，结果不同。** 完整 `NavigationPipeline`（flat/narrow/obstacle 到达，slope/stairs 未到达）
->   与隔离四阶段木桥链路（28/28、40/40、转向、下坡、20 次留出 18/20）；后者绕过 pipeline，
->   **不是整场导航验收**。
+>   与隔离四阶段木桥链路（28/28、40/40、转向、下坡、20 次留出 18/20）；整场 `competition_course`
+>   也走同一套隔离控制器 + 原厂策略。这些链路**不是 `NavigationPipeline` 的整场导航验收**。
 > - 比赛场景尺寸是 `CompetitionParams` 暂定值；"通过"只指所列入口与速度条件下的仿真结果。
 
 ## 关键结果
@@ -41,6 +41,25 @@
 20 次由 **2 个已验证入口 × 5 个转向速率 × 2 档下坡速度** 组成，**不是 20 个入口姿态**；
 入口横移包线仍窄（`y=0/+0.02` 通过，其余已测偏移失败）。详见
 [COMPETITION_WOOD.md](terrain_nav/docs/COMPETITION_WOOD.md)。
+
+### competition_course：整场（楼梯 → 平台 → 坡道 → 拱洞）
+
+一条命令、一次初始化、一个 MuJoCo 模型连续跑完五个阶段（隔离控制器 + 原厂策略）：
+
+| 阶段 | 判定 | 结果 |
+|---|---|---|
+| 右脚先迈登台（28 段） | 段段 `landing_stable` | **28/28** |
+| 平台居中（10 轮） | 40 次换足稳定 | **40/40** |
+| 90° 转向 | 终端航向误差 | **2.78°** |
+| 复合坡道下行 | 出口停驻 | **通过** |
+| 平地穿拱洞 | 洞内 ≥20 帧、无侧壁接触 | **121 帧，最大横向偏差 0.037 m** |
+
+```powershell
+python -m terrain_nav.tools.day_course_full --summary terrain_nav/runs/course_full.json
+```
+
+验收字段为 `climb / center / turn / descent / arch` 各自的 `passed`；本次全部为 `true`。
+拱洞与四阶段链路在同一个 `competition_course` 场上，拱洞位于坡道出口后的平直跑道。
 
 ### 完整 NavigationPipeline（每场景 500 步）
 
@@ -81,7 +100,7 @@
 | 导航 tick | 50 Hz（0.02 s） |
 | 深度相机 | `run_sim` 320×240，fovy 60°，安装 `(0.38, 0, 0.10)` |
 
-## 仿真场景（12 个）
+## 仿真场景（13 个）
 
 | 场景 | 类别 | 地形 / 用途 |
 |---|---|---|
@@ -94,6 +113,7 @@
 | `competition_arch` | 比赛草模 | 拱洞与净空 |
 | `competition_wood` | 比赛草模 | 楼梯 → 平台 → 坡道组合 |
 | `competition_arena` | 比赛草模 | 拱洞 + 围挡整场 |
+| `competition_course` | 整场 | 楼梯 → 平台 → 坡道 → 坡道出口后的拱洞跑道 |
 
 ## 系统架构
 
@@ -172,11 +192,22 @@ python -m terrain_nav.tools.day_record_wood_full --output terrain_nav/runs/wood_
 960×540 画面 + 64 px 信息条，25 fps，2× 回放，约 194.8 s；任一阶段失败则不出片。
 输出路径必须不存在。录像（48.8 MB）不随仓库分发。
 
+### 5. 整场（competition_course）
+
+```powershell
+python -m terrain_nav.tools.day_course_full --summary terrain_nav/runs/course_full.json
+```
+
+一次初始化连续执行登台 → 居中 → 转向 → 坡道下行 → 平地穿拱洞；`--summary` 输出各阶段判定
+（`climb/center/turn/descent/arch`），任一阶段失败即以非零退出码结束。
+
 ## 已知限制
 
 - 仅仿真；`adapters/dobot/` 为空，实机适配、位姿、外参、停机均未验证。
 - slope/stairs 未到达：仿真策略可持续爬坡约 8°、越级约 0.05 m，低于场景的 12° / 0.15 m。
 - 木桥链路入口包线窄：只有 `y=0/+0.02` 通过居中；20 次留出不是 20 个入口姿态。
+- 整场 `competition_course` 目前只跑通 1 次（入口固定为楼梯入口）；拱洞在坡道出口后的位置、
+  围挡延长与航段顺序都是草模假设，整场 20 次留出尚未做。
 - 比赛几何为暂定值，实测几何导入后需重跑。
 - `terrain_nav/runs/`、`reports/`、`*.npz`、`*.csv` 被 `.gitignore` 排除：仓库只含可复现代码，不含历史检查点与录像。
 - pipeline 的 A\* 有 30 ms 墙钟预算，同输入在负载不同时可能走出不同路径；四阶段链路控制是确定性的。

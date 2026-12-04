@@ -63,8 +63,8 @@ def contacts(model, data):
 
 def descend(saved, model, data, speed=.45, steps=500, target_y=-2.55, hold_ticks=25,
             lateral_target=2.75, lateral_gain=1.5, observe_frame=None):
-    if saved["scene"] != "competition_wood":
-        raise ValueError(f"expected competition_wood, got {saved['scene']}")
+    if saved["scene"] not in ("competition_wood", "competition_course", "competition_arena"):
+        raise ValueError(f"expected a wood-layout scene, got {saved['scene']}")
     ctrl = PolicyController(model, data)
     target_yaw = -np.pi / 2
     rows = []

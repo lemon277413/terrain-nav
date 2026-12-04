@@ -32,6 +32,17 @@ def terrain(model, data):
     return feet, floor, boxes, top
 
 
+def stair_platform_boxes(model, boxes):
+    """Keep only the competition stair/platform geoms.
+
+    ``competition_arena`` and ``competition_course`` also contain fences and
+    arch walls, which are boxes too; the stair schedule must not treat them as
+    treads.
+    """
+    named = {i for i in boxes if model.geom(i).name.startswith(("stair_", "competition_platform"))}
+    return named or boxes
+
+
 def foot_contacts(model, data, feet, boxes, floor):
     result = [{} for _ in feet]
     force = np.zeros(6)
@@ -159,6 +170,8 @@ def first_descent(probe, foot, start_y, height_error=0., chain=False, rear_prest
     model, data = compile_scene(competition_scene if competition_entry else "stairs_symmetric", scene_params)
     mujoco.mj_forward(model, data)
     feet, floor, boxes, tops = terrain(model, data)
+    if competition_entry:
+        boxes = stair_platform_boxes(model, boxes)
     if up_entry:
         upper = platform = floor
         lower = min(boxes, key=lambda g: data.geom_xpos[g, 0])
@@ -204,8 +217,10 @@ def first_descent(probe, foot, start_y, height_error=0., chain=False, rear_prest
             schedule.extend((rear, lower, edge + .050) for rear in (2, 3))
         else:
             schedule.extend((rear, lower, edge + .050) for rear in (2, 3))
+    transfer_points = (4,) if rear_before_front else ((3, 5) if interleave else (2,))
+    expected_steps = len(schedule) + (
+        sum(1 for point in transfer_points if point < len(schedule)) if transfer else 0)
     for index, (moving, destination, target_x) in enumerate(schedule):
-        transfer_points = (4,) if rear_before_front else ((3, 5) if interleave else (2,))
         if transfer and index in transfer_points:
             shifted = advance_supported(state, surfaces, observe, up_entry)
             results.append({"foot": None, "following_stage": shifted})
@@ -230,7 +245,7 @@ def first_descent(probe, foot, start_y, height_error=0., chain=False, rear_prest
         if not (result.get("following_stage") or {}).get("landing_stable"):
             break
         surfaces[moving] = destination
-    if (up_entry and ascent_levels > 1 and len(results) == 7
+    if (up_entry and ascent_levels > 1 and len(results) == expected_steps
             and all((stage.get("following_stage") or {}).get("landing_stable") for stage in results)):
         treads = sorted(boxes, key=lambda g: data.geom_xpos[g, 0])[:ascent_levels]
         platform_geom = model.geom("competition_platform").id if competition_entry else None

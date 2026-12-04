@@ -22,7 +22,11 @@ import mujoco
 import numpy as np
 
 from terrain_nav.adapters.sim_mujoco.scenarios import CompetitionParams, SceneParams, compile_scene
-from terrain_nav.diagnostics.competition.audit_stair_roundtrip_phase1 import foot_contacts, terrain
+from terrain_nav.diagnostics.competition.audit_stair_roundtrip_phase1 import (
+    foot_contacts,
+    stair_platform_boxes,
+    terrain,
+)
 from terrain_nav.diagnostics.competition.audit_stair_second_tread import continue_step
 
 
@@ -56,6 +60,8 @@ def center(saved, model, data, rounds, step_length, backshift, preserve_yaw=True
            front_y=.16, rear_y_left=.16, rear_y_right=-.16, targets_xy=None, swing_lift=.035,
            deep_drop=False, observe_frame=None):
     feet, floor, boxes, _ = terrain(model, data)
+    if saved["scene"] in ("competition_wood", "competition_arena", "competition_course"):
+        boxes = stair_platform_boxes(model, boxes)
     platform = model.geom("competition_platform")
     if saved["surfaces"] != [platform.id] * 4:
         raise ValueError("center requires a four-foot platform arrival")
