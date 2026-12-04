@@ -15,9 +15,14 @@ from dataclasses import dataclass, field
 import mujoco
 import numpy as np
 
+from terrain_nav.adapters.sim_mujoco.competition import (
+    COMPETITION_SCENES,
+    CompetitionParams,
+    add_competition_terrain,
+)
 from terrain_nav.adapters.sim_mujoco.model import ROBOT_XML, _add_camera
 
-SCENES = ("flat", "slope", "stairs", "obstacle", "narrow", "goal")
+SCENES = ("flat", "slope", "stairs", "obstacle", "narrow", "goal", *COMPETITION_SCENES)
 
 
 @dataclass(frozen=True)
@@ -43,6 +48,7 @@ class SceneParams:
     goal_x: float = 4.0
 
     start_x: float = 1.5  # where the feature begins, ahead of the robot
+    competition: CompetitionParams = field(default_factory=CompetitionParams)
 
 
 def _box(spec, pos, size, rgba=(0.45, 0.45, 0.5, 1.0), quat=None):
@@ -72,7 +78,10 @@ def build_spec(kind: str, params: SceneParams | None = None) -> mujoco.MjSpec:
     spec = mujoco.MjSpec.from_file(str(ROBOT_XML))
     _add_camera(spec.body("link_trunk"))
 
-    if kind == "flat":
+    if kind in COMPETITION_SCENES:
+        add_competition_terrain(spec, kind, p.competition)
+
+    elif kind == "flat":
         pass
 
     elif kind == "slope":
