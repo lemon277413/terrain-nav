@@ -1,7 +1,8 @@
 # terrain_nav 项目架构与技术栈（答辩版）
 
 > 适用场景：2026 大湾区具身智能场景开发大赛·地形赛道答辩准备
-> 代码基线：`04f015d` + 当前工作树（含未提交的全姿态投影改动）
+> 代码基线：`1b8ac60` + 交接包 `competition_handoff_20261204`
+> （`competition.py`、5 个比赛草模场景、`stairs_symmetric` 诊断场景；214 项测试）
 > 阅读方式：第 0–3 节用于 5–8 分钟主讲；第 4–9 节用于回答技术追问；第 10 节是 Q&A 速查。
 >
 > **口径说明**：本文区分“已实现并接入运行时”“已设计/已单测但未接线”“规划中”。
@@ -37,12 +38,12 @@
 | 策略推理 | ONNX Runtime | 1.23.2，CPUExecutionProvider |
 | 机器人模型 | Dobot Rover X1 Explorer | 官方 `dobot_quad.xml`，12 执行器 |
 | 运动策略 | `policy_1.onnx` | 764,353 B；SHA256 `23D0F713…DCD7ACCA`；输入 `[1,48]`，输出 `[1,12]` |
-| 测试 | pytest | 196 项通过 |
+| 测试 | pytest | 214 项通过 |
 | 工程 | Git（私有 `terrain-nav`）、PowerShell、conda | 无 ROS / Nav2 / DDS / Isaac Sim |
 
 ### 0.4 三个关键数字
 
-- **196** 项单元测试通过（189 个 `def test_` + 参数化）。
+- **214** 项单元测试通过（196 个 `def test_` + 参数化）。
 - **50 Hz** 导航/策略闭环（0.02 s tick）；MuJoCo 物理 200 Hz。
 - **30 ms** 单次规划墙钟预算（加权 A\*，w=8）。
 
@@ -58,6 +59,15 @@
 
 > 结论：导航链路在平地和通道场景端到端可用；两个困难场景的剩余瓶颈已定位到
 > **运动策略能力**和**地图表示**，不是规划器“不会算”。
+>
+> 另：本分支新增 `stairs_symmetric` 诊断场景（上楼 + 顶平台 + 镜像下楼），
+> 用于隔离仿真研究上下楼；其 6.4 cm/0.27–0.30 m 等尺寸是实验假设，**不是**比赛场景，
+> 也未接入正式导航。
+>
+> 比赛草模（交接包 `competition_handoff_20261204`）：`competition_arch` 到达（177 步），
+> `competition_arena` 平地冒烟到达（79 步）；`competition_stairs`（250 步，x=0.851，`replan`）
+> 与 `competition_ramp`（250 步，x=1.355，仍在第一段上坡）未到达平台；`competition_wood`
+> 的连续越障与整场路线尚未验收。当前专项是 **右脚先迈登台失稳 + 平台 90° 转向**。
 
 ---
 
@@ -433,7 +443,8 @@ flowchart LR
 |---|---|
 | `model.py` | 加载官方 `dobot_quad.xml` + STL；以 `MjSpec` 程序化添加前向深度相机（fovy 60°、下俯 15°、安装 `(0.38,0,0.10)`）；强制 200 Hz 物理 |
 | `controller.py` | ONNX 策略推理：48 维观测 → 12 维动作；PD `kp=10/kd=1`；action_scale 0.25；50 Hz 策略 / 200 Hz 力矩 |
-| `scenarios.py` | 参数化场景：flat / narrow / obstacle / slope / stairs / goal；地形用 box 原语 |
+| `scenarios.py` | 参数化场景：flat / narrow / obstacle / slope / stairs / stairs_symmetric / goal + 5 个比赛草模；地形用 box 原语 |
+| `competition.py` | 比赛草模几何：`CompetitionParams` 集中管理台阶/坡道/拱洞/围挡尺寸与布局 |
 | `assets/` | 官方 XML、5 个 STL、`dobot.yaml`；`policy_1.onnx` 在 `policies/` |
 
 #### `sim/run_sim.py`
@@ -489,6 +500,12 @@ flowchart LR
 | obstacle | 6 个随机盒子，x∈[1.5,5.0]、y∈[-1.2,1.2]，半边长 0.10–0.30 m | 曾冻结 |
 | slope | 12°，长 2.5 m，宽 1.4 m，4 cm 厚板 | 原始坡 |
 | stairs | 6 级，rise 0.15 m，tread 0.30 m，宽 1.5 m；顶部 1.9 m 平台（高 0.9 m） | 原始楼梯 |
+| stairs_symmetric | 与 `stairs` 同参数，另加镜像下楼；默认总长约 5.5 m | **诊断场景**：研究上下楼，不是原比赛场景 |
+| competition_stairs | 4 级含平台，阶高约 75 mm，踏面 180 mm，净宽 900 mm；平台 1000×900 mm，顶高 300 mm | 比赛草模（尺寸暂定） |
+| competition_ramp | 2.0×1.0 m 多折面坡道 + 顶平台；折点依次为 `(0,0)/(0.55,0.14)/(1.00,0.14)/(1.18,0.07)/(1.43,0.07)/(2.00,0.30)` | 比赛草模（尺寸暂定） |
+| competition_arch | 拱洞净宽 0.90 m、最高净空 0.85 m、纵深 0.90 m | 比赛草模（尺寸暂定） |
+| competition_wood | 楼梯 → 共享平台转向 → 复合坡道 | 比赛草模（组合） |
+| competition_arena | 木质组合 + 拱洞 + 外围围挡/隔断 | 比赛草模（整场） |
 | goal | 0.70×0.70×0.01 m 标记 | 目标区 |
 
 - 目标默认 `(4.0, 0.0)`；场景几何是“参数化近似”，真实赛道未公布。
@@ -555,7 +572,7 @@ flowchart LR
 
 - 仿真和实机共享同一套算法；差异只在适配层。
 - 跨模块字段/单位/坐标系只写一次，改字段必须 bump `CONTRACT_VERSION`。
-- 单元测试不依赖 MuJoCo，196 项可以在几秒内跑完。
+- 单元测试不依赖 MuJoCo，214 项可以在十几秒内跑完。
 
 ---
 
@@ -565,7 +582,7 @@ flowchart LR
 
 | 层级 | 内容 | 现状 |
 |---|---|---|
-| 单元测试 | 15 个文件、196 项；覆盖 A\*、足迹、高程、占据、跟踪、状态机、MotionLink 等 | 全部通过 |
+| 单元测试 | 17 个文件、214 项；覆盖 A\*、足迹、高程、占据、跟踪、状态机、MotionLink 等 | 全部通过 |
 | 集成测试 | `test_pipeline.py`：合成点云 → 规划 → 命令 | 通过；不含 MuJoCo |
 | 冒烟测试 | `tools/smoke_mujoco.py`：相机几何 6 项 | 通过 |
 | 端到端 | `sim/run_sim.py` 五场景 | 3/5 到达 |
@@ -582,6 +599,30 @@ flowchart LR
 | obstacle | 到达 | 237 | — |
 | slope | 未到达 | 500 | 末位 (3.58, 0.87)，末段 z≈0.40：在坡侧地面，属绕行/滑出，不是爬坡 |
 | stairs | 未到达 | 500 | 末位 (1.82, 0.96, yaw -11.5°)：y 超出 0.75 m 半宽，同样是从侧面绕行 |
+
+**比赛草模（交接包 `competition_handoff_20261204`，不是五场景回归）**
+
+| 场景 | 结果 | 说明 |
+|---|---|---|
+| competition_arch | 到达，177 步 | 洞后目标 `(2.65, 0)` |
+| competition_arena | 平地冒烟到达，79 步 | 整场路线未验收 |
+| competition_stairs | 未到达，250 步 | 最终 `x=0.851 m`，状态 `replan` |
+| competition_ramp | 未到达，250 步 | 最终 `x=1.355 m`，仍在第一段上坡 |
+| competition_wood | 未验收 | 连续登台 → 平台转向 → 复合坡道 |
+
+> **平台落脚 + 90° 转向（隔离仿真，2026-12-04）**：右脚先迈登台 28/28 段稳定
+> （0 次 >1 N 立面接触）；20 次小步居中后四足边缘余量 0.241–0.266 m；
+> 原厂策略完成 90° 转向 `passed=True`，终端航向误差 4.09°、四足承重。
+> 这不等于 `competition_stairs` 正式导航到达；详见 `COMPETITION_PLATFORM_FIX.md`。
+
+> **阶段 A 双基线（40 次，5 s 上限，草模尺寸暂定）**：
+> 上楼受控 0/8、导航 0/2；下楼受控 5/8、导航 1/2；
+> 复合坡道上行 0/8、0/2；下行 4/8、0/2。
+> 详见 `COMPETITION_TRAINING_BASELINE.md`；这些是隔离仿真/原厂策略结果，不是实机验收。
+
+> `stairs_symmetric` 的上下楼实验（含 6.4 cm 阶高、0.27–0.30 m 踏面）在**隔离仿真**中
+> 用原厂策略 + 实验脚本完成，不是 `run_sim` 五场景回归，正式导航尚未接入。
+> 答辩时不要把隔离实验的“完成首阶/上下楼”讲成整机导航验收。
 
 ### 7.3 规划时延（`_make_plan` 墙钟）
 
@@ -629,6 +670,10 @@ flowchart LR
 | 地图滚动 | **已实现，未调用** | `ElevationMap.recentre()` 存在但未接线；地图范围固定 |
 | 足迹否决 | **已实现校验，未否决** | `_make_plan` 平滑失败会回退未平滑路径；不安全的 A\* 路径仍可能下发 |
 | 规划确定性 | **不保证** | A\* 墙钟每 512 次检查；同一冻结输入可出现成功/超时两种分支 |
+| `stairs_symmetric` 上下楼 | **隔离仿真** | 原厂策略 + 实验脚本；6.4 cm/0.27 m 等尺寸是实验假设；正式导航未接入 |
+| 比赛草模场景 | **已接入** | `competition_stairs/ramp/arch/wood/arena` 由 `competition.py` 生成；尺寸为暂定 |
+| competition_stairs / ramp | **未到达** | 250 步内未到平台；当前专项为右脚先迈登台失稳与平台 90° 转向 |
+| competition_wood / arena 整场 | **未验收** | 连续越障、平台转向与完整航段尚未验收 |
 
 **答辩建议**：把这些讲成“已设计/已单测，尚未接线”，不要讲成“已具备”。
 评委追问时，给出第 9 节的限制和演进路线，反而显得工程判断清楚。
@@ -671,6 +716,8 @@ flowchart LR
 4. **足迹否决语义**：计划下发前按当前地图重新 sweep；失败则截短到已验证前缀或拒绝。
 5. **实机适配 + 现场标定**：`adapters/dobot/`、位姿/深度入口、命令接口、急停与停机。
 6. **E11 表示方案**：0.025 m 高程 / 原始深度 riser 检测 / 结构先验，配 12 项反例测试。
+7. **比赛草模专项**：右脚先迈登台失稳、平台 90° 转向、复合坡道双向、木质组合与整场航段；
+   按 `COMPETITION_TRAINING_SPEC.md` 做 20 次留出验收（每方向 ≥18 次）。
 
 ---
 
@@ -689,7 +736,7 @@ flowchart LR
 1. **问题**：足式机器人要在未知地形上自主通行，建图、规划、速度命令是我们的边界。
 2. **架构**：core 纯算法 + 适配器隔离；两个地图 + 统一可行性掩码 + 单一运动出口。
 3. **关键决策**：为什么两个地图、为什么支撑域、为什么保留旧计划、为什么 A\* w=8。
-4. **结果**：196 单测；flat/narrow/obstacle 到达；规划 p95 < 6 ms。
+4. **结果**：214 单测；flat/narrow/obstacle 到达；规划 p95 < 6 ms。
 5. **边界**：slope/stairs 受限于仿真策略（约 8°/0.05 m）和 E11 混叠；实机适配未完成。
 6. **下一步**：原始深度立面检测、滚动地图、确定性预算、实机适配与现场标定。
 
@@ -705,14 +752,14 @@ flowchart LR
 | slope/stairs 为什么没过？ | 仿真 RL 策略约 8° 爬坡、约 0.05 m 越级；原始场景 12°/0.15 m。另有 E11 地图混叠。导航层已修到 flat/narrow/obstacle 全过；换厂商步态或新策略才可能过。 |
 | 创新点/工程亮点？ | 2.5D+3D 融合代价、统一可行性掩码、支撑域补盲、事务式重规划、单一运动出口、诊断优先的验证流程（冻结输入 A/B、接触时序、足迹审计）。 |
 | 定位/SLAM 呢？ | 本系统不做完整 SLAM/回环；位姿由适配器提供（仿真真值、实机 SDK/IMU/ICP），建图是局部度量地图。实机位姿是最大风险之一。 |
-| 单测 196 项说明什么？ | 说明模块契约和边界条件覆盖；不等于端到端通过。端到端看五场景表。 |
+| 单测 214 项说明什么？ | 说明模块契约和边界条件覆盖；不等于端到端通过。端到端看五场景表。 |
 | 为什么不用端到端学习？ | 可解释、可安全约束、可调试；没有大规模地形数据；策略只负责底层运动。 |
 
 ### 10.4 答辩禁语/易错口径
 
 - ❌ 不说“SLAM/回环”——本系统是局部度量建图 + 外部位姿，无回环优化。
 - ❌ 不说“实机已验证”——`adapters/dobot/` 为空，MotionLink 只做过 FakeClient。
-- ❌ 不说“196 单测 = 系统通过”——单测与端到端是两层。
+- ❌ 不说“214 单测 = 系统通过”——单测与端到端是两层。
 - ❌ 不说“策略能爬 30–35°/16 cm”——那是厂商步态额定值，不是 `policy_1.onnx`。
 - ❌ 不说“A\* 最优”——w=8 是加权、次优。
 - ❌ 不说“地图是完整 3D”——主规划是 2.5D 高程代价图，3D 占据只用于净空。
@@ -736,12 +783,12 @@ terrain_nav/
     safety/                  state_machine
     pipeline.py              装配 + tick
   adapters/
-    sim_mujoco/              model / controller / scenarios / assets
+    sim_mujoco/              model / controller / scenarios / competition / assets
     dobot/                   实机适配（空）
   sim/run_sim.py             端到端入口
-  tests/                     15 个文件、196 项
-  tools/                     诊断脚本（smoke / diag / probe / day_*）
-  docs/                      STATUS / errata / 能力报告 / 本文
+  tests/                     17 个文件、214 项
+  tools/                     诊断脚本（smoke / diag / probe / day_* / competition_baseline）
+  docs/                      STATUS / errata / 能力报告 / COMPETITION_* / 本文
 ```
 
 ### 11.2 关键参数总表
@@ -771,9 +818,9 @@ terrain_nav/
 
 ```powershell
 $env:PATH = "D:\miniconda\envs\lesson0\Library\bin;D:\miniconda\envs\lesson0\Scripts;D:\miniconda\envs\lesson0;" + $env:PATH
-Set-Location "D:\SUAT\无人机\越障"
+Set-Location "D:\SUAT\无人机\越障-claude"   # 本工作树；主检出/其他 agent 用各自路径
 
-# 单元测试（196 项）
+# 单元测试（214 项）
 & "D:\miniconda\envs\lesson0\python.exe" -m pytest terrain_nav/tests -q
 
 # 相机冒烟（6 项）
@@ -788,6 +835,12 @@ Set-Location "D:\SUAT\无人机\越障"
 
 # 带诊断 JSONL
 & "D:\miniconda\envs\lesson0\python.exe" -m terrain_nav.sim.run_sim --scene slope --steps 500 --diagnostics-jsonl terrain_nav/runs/my_run.jsonl
+
+# 比赛草模（尺寸为暂定；目标按 COMPETITION_TERRAIN.md）
+& "D:\miniconda\envs\lesson0\python.exe" -m terrain_nav.sim.run_sim --scene competition_arch   --goal 2.65 0 --steps 220
+& "D:\miniconda\envs\lesson0\python.exe" -m terrain_nav.sim.run_sim --scene competition_stairs --goal 2.04 0 --steps 250
+& "D:\miniconda\envs\lesson0\python.exe" -m terrain_nav.sim.run_sim --scene competition_ramp   --goal 3.45 0 --steps 250
+& "D:\miniconda\envs\lesson0\python.exe" -m pytest terrain_nav/tests/test_competition_terrain.py -q
 ```
 
 ### 11.4 术语表
@@ -810,6 +863,6 @@ Set-Location "D:\SUAT\无人机\越障"
 - **架构**：core 纯算法 + 适配器隔离；感知 → 两个地图 → 可通行性 → 规划 → 跟踪 → 单一运动出口。
 - **技术栈**：Python + NumPy/SciPy + MuJoCo + ONNX Runtime + pytest；单进程、无 ROS。
 - **优势**：契约清晰、模块可测、安全层次多、诊断可观测、仿真/实机可替换。
-- **已验证**：196 单测；flat/narrow/obstacle 端到端到达；规划 p95 < 6 ms。
+- **已验证**：214 单测；flat/narrow/obstacle 端到端到达；规划 p95 < 6 ms。
 - **边界**：slope/stairs 受仿真策略能力（约 8°/0.05 m）与 E11 混叠限制；实机适配、位姿、外参、停机未验证。
 - **下一步**：原始深度立面检测、滚动地图、确定性规划预算、足迹否决、实机适配与现场标定。

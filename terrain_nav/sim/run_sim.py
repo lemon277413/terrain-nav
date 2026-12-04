@@ -13,6 +13,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from typing import Callable
 
 os.environ.setdefault("MUJOCO_GL", "glfw")
 
@@ -73,9 +74,13 @@ def run(
     render_every: int = 1,
     verbose: bool = True,
     diagnostics_jsonl: Path | None = None,
+    initialize: Callable | None = None,
+    observe: Callable | None = None,
 ) -> dict:
     model, data = compile_scene(scene)
     reset_for_policy(model, data)
+    if initialize is not None:
+        initialize(model, data)
     controller = PolicyController(model, data)
     cam = DepthCamera(model, width=320, height=240)
     K = cam.intrinsics()
@@ -153,8 +158,11 @@ def run(
                 controller.set_command(0.0, 0.0, 0.0)
 
             dist = float(np.linalg.norm(np.array(goal) - pose[:2]))
+            stop = observe(step, model, data, controller, out) if observe is not None else False
             if dist < 0.25:
                 reached = True
+                break
+            if stop:
                 break
 
             controller.step()
