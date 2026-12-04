@@ -1,0 +1,48 @@
+# 比赛地形仿真模型
+
+场地基于《地形建模描述.md》的俯视和坡道剖面。楼梯沿 +X 上行，复合坡道沿 +Y 上行，两者接同一高平台的相邻边。沿下行方向，复合坡道从高平台先下坡，经过低谷，再上到较低的平台，最后下坡回到地面。拱洞沿 X 轴开通两端。完整场地含外围围挡、加高围挡、中央隔断和地面转向区。
+
+## 场景入口
+
+| `--scene` | 地形 | 初始朝向与参考目标 |
+|---|---|---|
+| `competition_stairs` | 台阶和顶面 | 初始 +X，平台中央 `(2.04, 0)` |
+| `competition_ramp` | 多折面坡道和顶面 | 初始 +X，平台中央 `(3.45, 0)` |
+| `competition_arch` | 开口拱洞、顶板、侧壁和原地面 | 初始 +X，洞后 `(2.65, 0)` |
+| `competition_wood` | 楼梯 → 共享平台转向 → 复合坡道 | 初始 +X，先朝平台 `(2.75, 0)` |
+| `competition_arena` | 木质组合、拱洞、外围围挡与隔断 | 初始 +X，平地冒烟目标 `(1.2, 0)` |
+
+参考目标用于查看仿真。平台转向、逐个通过障碍的约束和实际比赛路线，需在后续航段验收中验证。单一终点的导航结果无法证明机器人经过了指定障碍。
+
+```powershell
+$env:PATH = 'D:\miniconda\envs\lesson0\Library\bin;' + $env:PATH
+$py = 'D:/miniconda/envs/lesson0/python.exe'
+& $py -m terrain_nav.sim.run_sim --scene competition_arena --goal 1.2 0 --steps 500 --viewer
+& $py -m pytest terrain_nav/tests/test_competition_terrain.py -q -p no:cacheprovider
+```
+
+## 暂定尺寸与实测校准
+
+- `CompetitionParams` 集中管理尺寸、纵剖面与世界坐标中的布局。台阶含平台共 4 级，每级暂为 75 mm，踏面深 180 mm、净宽 900 mm。共用平台为 1000 × 900 mm，顶高 300 mm。
+- 复合坡道长 2.0 m、宽 1.0 m。沿低处入口到高平台，用 `(s, z)` 表达的折点依次为 `(0, 0)`、`(0.55, 0.14)`、`(1.00, 0.14)`、`(1.18, 0.07)`、`(1.43, 0.07)`、`(2.00, 0.30)`，单位为米。每段用独立凸棱柱，末端高度取平台高度。
+- 拱洞净宽 0.90 m、最高净空 0.85 m、直墙高 0.40 m、纵深 0.90 m。顶板暂为 0.18 m 宽平顶和两侧折面，板厚 35 mm。外围围挡参考跨度约 4.50 × 4.20 m，单层高 0.50 m。围挡开口、隔断端点和拱洞平面位置为草模假设。
+- 实测后优先更新各级台阶、坡面折点、平台转向空间、拱洞横截面和围挡坐标。默认台阶等高，若现场级高不同，应记录各级顶面高程。当前物理接触沿用项目地面和几何默认参数。
+
+Python 可使用 `compile_scene(kind, SceneParams(competition=CompetitionParams(...)))` 替换草模参数。场景生成器通过项目现有的 `build_spec()` 返回带官方机器人、相机和地形的 MuJoCo spec。
+
+## 本次验证
+
+- 五个场景均在 MuJoCo 3.17.0 编译并执行了物理步进。射线核验了台阶高度、坡道折点与低谷、平台接缝、拱洞开口和净空、围挡高度和隔断转口。独立动态探针验证了台阶立面、斜坡、拱洞地面、顶板、侧壁和隔断的接触。全量测试 214 项通过。
+- 拱洞单项在第 177 步到达洞后目标。59 帧机身位置落在拱洞纵深范围内，最大中心线横偏约 0.073 m。完整场景的平地冒烟目标于第 79 步到达。旧 `flat`、`narrow` 分别于第 235 和 289 步到达。
+- 当前导航与运动策略在 250 步内均未到达楼梯和复合坡道的平台目标。楼梯最终 `x=0.851 m`，状态为 `replan`。坡道最终 `x=1.355 m`，仍处于第一段上坡。木质组合的连续越障和完整比赛路线尚未验收。
+
+```powershell
+$runs = 'terrain_nav/runs/competition_model'
+& $py -m pytest terrain_nav/tests -q -p no:cacheprovider
+& $py -m terrain_nav.sim.run_sim --scene competition_arena --goal 1.2 0 --steps 110 --diagnostics-jsonl "$runs/competition_arena.jsonl"
+& $py -m terrain_nav.sim.run_sim --scene competition_arch --goal 2.65 0 --steps 220 --diagnostics-jsonl "$runs/competition_arch.jsonl"
+& $py -m terrain_nav.sim.run_sim --scene competition_stairs --goal 2.04 0 --steps 250 --diagnostics-jsonl "$runs/competition_stairs.jsonl"
+& $py -m terrain_nav.sim.run_sim --scene competition_ramp --goal 3.45 0 --steps 250 --diagnostics-jsonl "$runs/competition_ramp.jsonl"
+& $py -m terrain_nav.sim.run_sim --scene flat --goal 4 0 --steps 500 --diagnostics-jsonl "$runs/flat.jsonl"
+& $py -m terrain_nav.sim.run_sim --scene narrow --goal 4 0 --steps 500 --diagnostics-jsonl "$runs/narrow.jsonl"
+```
