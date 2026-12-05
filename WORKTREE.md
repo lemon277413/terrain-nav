@@ -73,3 +73,6 @@ $env:PYTHONDONTWRITEBYTECODE = '1'
   转向 2.78°、坡道下行、穿拱洞（121 帧、最大横向偏差 0.037 m、无侧壁接触），
   `passed=true`（`runs/claude_followup_goal/course_full_summary.json`）。
   全量测试 219 项通过。
+- 2026-12-05 12:26：整场录像 `runs/claude_followup_goal/course_full.mp4`
+  （4,946 帧 / 197.84 s / 2× 回放 / 960×604）。`day_course_full` 新增 `--video/--speed-factor`，
+  五章切换并保存 5 张关键帧；`docs/images/competition_course/` 收入登台与穿洞两张。

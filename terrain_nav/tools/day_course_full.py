@@ -40,7 +40,7 @@ ARCH_EXIT_Y = -4.05
 
 
 def run_course(*, turn_rate=.65, descent_speed=.75, walk_speed=.45, hold_ticks=100,
-               observe_frame=None):
+               observe_frame=None, still_dir=None):
     model, data = compile_scene(SCENE)
     mujoco.mj_forward(model, data)
     captured = {}
@@ -50,9 +50,18 @@ def run_course(*, turn_rate=.65, descent_speed=.75, walk_speed=.45, hold_ticks=1
             captured.update(state=state, surfaces=[int(g) for g in surfaces],
                             time_s=float(state["data"].time))
 
+    def chapter(title):
+        if hasattr(observe_frame, "set_chapter"):
+            observe_frame.set_chapter(title)
+
+    def still(name):
+        if still_dir is not None and hasattr(observe_frame, "save_still"):
+            observe_frame.save_still(still_dir, name)
+
     summary = {"scene": SCENE, "turn_rate": turn_rate, "descent_speed": descent_speed,
                "walk_speed": walk_speed}
 
+    chapter("① 右脚先迈连续登台")
     run = first_descent(
         True, 1, 0.0, chain=True, rear_prestep=True, up_entry=True, transfer=True,
         ascent_levels=4, ascent_lower_shift=True, ascent_torque_margin=True,
@@ -76,6 +85,9 @@ def run_course(*, turn_rate=.65, descent_speed=.75, walk_speed=.45, hold_ticks=1
     saved = {"scene": SCENE, "pitch": state["pitch"], "surfaces": captured["surfaces"],
              "time_s": captured["time_s"], "competition": None}
 
+    still("1_platform_arrival")
+
+    chapter("② 平台居中")
     stages, abort = center(saved, model, data, 10, .04, True, landing_probe=True,
                            front_x=2.76, rear_x=2.59, observe_frame=observe_frame)
     summary["center"] = {"stages": len(stages),
@@ -83,7 +95,9 @@ def run_course(*, turn_rate=.65, descent_speed=.75, walk_speed=.45, hold_ticks=1
                          "abort": abort, "time_s": float(data.time)}
     if abort is not None:
         raise SystemExit(f"centering failed: {abort}")
+    still("2_centered")
 
+    chapter("③ 平台 90° 转向")
     turn_result = turn_from_state(saved, model, data, turn_rate, turn_stop_error=.02,
                                   hold_feedback=True, observe_frame=observe_frame)
     summary["turn"] = {"passed": bool(turn_result["passed"]), "abort": turn_result["abort"],
@@ -92,7 +106,9 @@ def run_course(*, turn_rate=.65, descent_speed=.75, walk_speed=.45, hold_ticks=1
                        "time_s": float(data.time)}
     if not turn_result["passed"]:
         raise SystemExit(f"turn failed: {turn_result['abort']}")
+    still("3_turned")
 
+    chapter("④ 复合坡道下行")
     descent = descend(saved, model, data, speed=descent_speed, hold_ticks=hold_ticks,
                       observe_frame=observe_frame)
     final = descent["rows"][-1]
@@ -101,8 +117,10 @@ def run_course(*, turn_rate=.65, descent_speed=.75, walk_speed=.45, hold_ticks=1
                           "time_s": float(data.time)}
     if not descent["passed"]:
         raise SystemExit(f"descent failed: {descent['abort']}")
+    still("4_descent_end")
 
     # --- flat runway: stock policy walks through the arch ----------------- #
+    chapter("⑤ 平地穿拱洞")
     wall_ids = {i for i in range(model.ngeom) if model.geom(i).name.startswith("arch_wall")}
     controller = PolicyController(model, data)
     inside, wall_contacts, min_z = [], set(), 1.0
@@ -149,6 +167,7 @@ def run_course(*, turn_rate=.65, descent_speed=.75, walk_speed=.45, hold_ticks=1
                        and lateral <= 0.45 and not wall_contacts and min_z > 0.20
                        and final_pose[1] <= -4.3),
     }
+    still("5_arch_exit")
     summary["passed"] = all(summary[k]["passed"] for k in ("climb", "turn", "descent", "arch"))
     summary["center_ok"] = abort is None
     return summary, model, data
@@ -161,16 +180,55 @@ def main():
     parser.add_argument("--descent-speed", type=float, default=.75)
     parser.add_argument("--walk-speed", type=float, default=.45)
     parser.add_argument("--hold-ticks", type=int, default=100)
+    parser.add_argument("--video", type=Path, default=None,
+                        help="optional MP4 path (960x540 + 64 px band, 2x playback)")
+    parser.add_argument("--speed-factor", type=float, default=2.0,
+                        help="playback speed for --video: one frame per speed_factor/25 s")
     args = parser.parse_args()
     if args.summary.exists():
         parser.error("use a new summary path")
+    if args.video is not None and args.video.exists():
+        parser.error("use a new video path")
     args.summary.parent.mkdir(parents=True, exist_ok=True)
-    summary, _, _ = run_course(turn_rate=args.turn_rate, descent_speed=args.descent_speed,
-                               walk_speed=args.walk_speed, hold_ticks=args.hold_ticks)
+    if args.video is None:
+        summary, _, _ = run_course(turn_rate=args.turn_rate, descent_speed=args.descent_speed,
+                                   walk_speed=args.walk_speed, hold_ticks=args.hold_ticks)
+    else:
+        import tempfile
+
+        from terrain_nav.tools.day_record_wood_full import Recorder
+
+        marks = args.video.with_name(args.video.stem + "_frames")
+        marks.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="terrain_course_record_") as folder:
+            video = Path(folder) / "course.mp4"
+            recorder = Recorder(video, args.speed_factor)
+            try:
+                summary, _, _ = run_course(turn_rate=args.turn_rate,
+                                           descent_speed=args.descent_speed,
+                                           walk_speed=args.walk_speed,
+                                           hold_ticks=args.hold_ticks,
+                                           observe_frame=recorder, still_dir=marks)
+            finally:
+                recorder.close()
+            import cv2
+            import shutil
+            reader = cv2.VideoCapture(str(video))
+            try:
+                expected = (Recorder.view_height + Recorder.band_height, Recorder.width, 3)
+                ok, first = reader.read()
+                assert ok and first.shape == expected, (ok, first.shape, expected)
+                assert int(reader.get(cv2.CAP_PROP_FRAME_COUNT)) == recorder.frame_count
+            finally:
+                reader.release()
+            with video.open("rb") as source, args.video.open("xb") as target:
+                shutil.copyfileobj(source, target)
+        summary["frames"] = recorder.frame_count
+        summary["video_s"] = recorder.frame_count / Recorder.fps
+        summary["video"] = str(args.video)
     print(json.dumps(summary, ensure_ascii=False, default=float), flush=True)
     with args.summary.open("x", encoding="utf-8") as stream:
         json.dump(summary, stream, ensure_ascii=False, indent=2, allow_nan=False, default=float)
-    print(json.dumps(summary, ensure_ascii=False), flush=True)
 
 
 if __name__ == "__main__":

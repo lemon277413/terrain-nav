@@ -51,6 +51,7 @@ PHASE_LABELS = {
     "turn_hold": "航向保持",
     "ramp_descent": "复合坡道下行",
     "exit_hold": "出口停驻",
+    "arch_walk": "平地穿拱洞（原厂策略）",
 }
 
 

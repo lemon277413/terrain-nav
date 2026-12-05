@@ -52,6 +52,15 @@ Python 可使用 `compile_scene(kind, SceneParams(competition=CompetitionParams(
 验收：`climb`、`center`、`turn`、`descent`、`arch` 各自 `passed`。`arch` 段记录洞内帧数、
 最大中心线横偏、出口 `y`、最低机身高度和是否接触拱洞侧壁。
 
+整场回放（960×540 + 64 px 信息条、25 fps、2× 回放）：
+
+```powershell
+& $py -m terrain_nav.tools.day_course_full `
+  --video "$runs/course_full.mp4" --summary "$runs/course_full_video.json" --speed-factor 2
+```
+
+本次 4,946 帧 / 197.8 s（仿真 395.7 s），按五章切换并保存 5 张关键帧。
+
 ## 本次验证
 
 - 六个场景均在 MuJoCo 3.17.0 编译并执行了物理步进。射线核验了台阶高度、坡道折点与低谷、平台接缝、拱洞开口和净空、围挡高度和隔断转口。独立动态探针验证了台阶立面、斜坡、拱洞地面、顶板、侧壁和隔断的接触。全量测试 219 项通过。

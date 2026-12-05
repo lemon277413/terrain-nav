@@ -54,12 +54,30 @@
 | 复合坡道下行 | 出口停驻 | **通过** |
 | 平地穿拱洞 | 洞内 ≥20 帧、无侧壁接触 | **121 帧，最大横向偏差 0.037 m** |
 
+<table>
+  <tr>
+    <td><img src="terrain_nav/docs/images/competition_course/02_platform_arrival.png" width="440" alt="登台完成：28/28 段落地稳定"></td>
+    <td><img src="terrain_nav/docs/images/competition_course/01_arch_exit.png" width="440" alt="穿拱洞完成：洞内 121 帧，最大横向偏差 0.037 m"></td>
+  </tr>
+</table>
+
 ```powershell
 python -m terrain_nav.tools.day_course_full --summary terrain_nav/runs/course_full.json
 ```
 
 验收字段为 `climb / center / turn / descent / arch` 各自的 `passed`；本次全部为 `true`。
 拱洞与四阶段链路在同一个 `competition_course` 场上，拱洞位于坡道出口后的平直跑道。
+
+整场录像用同一工具加 `--video`（960×540 + 64 px 信息条、25 fps、2× 回放）：
+
+```powershell
+python -m terrain_nav.tools.day_course_full `
+  --video terrain_nav/runs/course_full.mp4 `
+  --summary terrain_nav/runs/course_full_video.json --speed-factor 2
+```
+
+本次 4,946 帧 / 197.8 s（仿真 395.7 s），约 56.5 MB，画面按五章切换并保存 5 张关键帧。
+录像在 `terrain_nav/runs/`，不随仓库分发。
 
 ### 完整 NavigationPipeline（每场景 500 步）
 

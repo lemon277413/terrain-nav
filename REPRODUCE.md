@@ -135,6 +135,19 @@ $d  = 'terrain_nav/runs/competition_wood/repro'
 单次实测（2026-12-05）：登台 28/28、居中 40/40、转向 2.78°、下坡 `passed`、
 拱洞 121 帧 / 最大横向偏差 0.037 m / 无侧壁接触，整场 `passed=true`。
 
+整场也可以录成回放（960×540 + 64 px 信息条、25 fps、2× 回放，输出路径必须不存在）：
+
+```powershell
+& $py -m terrain_nav.tools.day_course_full `
+  --video terrain_nav/runs/claude_followup_goal/course_full.mp4 `
+  --summary terrain_nav/runs/claude_followup_goal/course_full_video_summary.json `
+  --speed-factor 2
+```
+
+本次录像 4,946 帧 / 197.8 s（仿真 395.7 s），画面按
+①登台 / ②居中 / ③转向 / ④下坡 / ⑤穿拱洞分章，并在每章末保存关键帧到
+`course_full_frames/`。`--speed-factor 1` 为实时。
+
 ## 6. 已知边界
 
 - `terrain_nav/runs/` 被 `.gitignore` 排除：历史检查点、原始日志和旧版诊断脚本
