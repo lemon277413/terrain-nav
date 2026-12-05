@@ -90,19 +90,30 @@ def test_arch_has_open_ends_original_floor_and_roof_clearance():
     assert _ray(model, data, (1.45, 0., .25), (0., 1., 0.)) == (pytest.approx(.45), "arch_wall_north")
 
 
-def test_course_arch_opens_along_the_finish_runway():
+def test_course_arch_is_parallel_to_the_entry_axis():
     p = CompetitionParams()
     model, data = _load(_terrain_spec("competition_course", p))
-    y = p.course_arch_entrance[1] - p.arch_depth / 2
-    # Side walls stand left/right of the runway, not across it.
-    assert _ray(model, data, (p.course_arch_entrance[0], y, .25), (1., 0., 0.)) == (
-        pytest.approx(.45), "arch_wall_east")
-    assert _ray(model, data, (p.course_arch_entrance[0], y, .25), (-1., 0., 0.)) == (
-        pytest.approx(.45), "arch_wall_west")
-    # Roof clearance and the extended south fence behind the exit.
-    roof, roof_name = _ray(model, data, (p.course_arch_entrance[0], y, .10), (0., 0., 1.))
+    cx = p.course_arch_entrance[0] + p.arch_depth / 2
+    cy = p.course_arch_entrance[1]
+    # Side walls stand north/south of the X tunnel, not across it.
+    assert _ray(model, data, (cx, cy, .25), (0., 1., 0.)) == (
+        pytest.approx(.45), "arch_wall_north")
+    assert _ray(model, data, (cx, cy, .25), (0., -1., 0.)) == (
+        pytest.approx(.45), "arch_wall_south")
+    # Roof clearance and both mouths open: the rays cross the tunnel and hit
+    # the far fences instead of an end wall.
+    roof, roof_name = _ray(model, data, (cx, cy, .10), (0., 0., 1.))
     assert roof == pytest.approx(.75, abs=2e-6) and roof_name.startswith("arch_roof_")
-    assert _ray(model, data, (2.75, -4.5, .25), (0., -1., 0.))[1] == "fence_south"
+    assert _ray(model, data, (cx, cy, .30), (1., 0., 0.)) == (
+        pytest.approx(1.5375), "fence_east")
+    assert _ray(model, data, (cx, cy, .30), (-1., 0., 0.)) == (
+        pytest.approx(2.9375), "fence_west")
+    # The north wall stays at least 0.10 m clear of the ramp's south edge.
+    assert cy + p.arch_width / 2 + p.arch_thickness <= -2.45 - 0.10
+    assert _ray(model, data, (2.40, -2.50, 1.0), (0., 0., -1.)) == (
+        pytest.approx(1.0), "ground")
+    assert _ray(model, data, (2.40, -2.50, .25), (0., -1., 0.)) == (
+        pytest.approx(.065), "arch_wall_north")
 
 
 def test_arena_divider_turning_gap_and_variable_fence_height():

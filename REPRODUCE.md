@@ -114,7 +114,8 @@ $d  = 'terrain_nav/runs/competition_wood/repro'
 ## 5. 复现五：整场（competition_course）
 
 `competition_course` 把已验证的四阶段链路和拱洞放进同一个场地：楼梯、平台、坡道与木桥布局
-相同，拱洞放在坡道出口之后的平直跑道上，场地的南侧围挡相应延长。
+相同；拱洞在坡道出口之后，轴线平行于楼梯入场方向（X），机器人下坡后右转 90°、沿 −X 穿洞。
+围挡沿用现有整场边界（东 3.70、西 −0.80、南 −5.00、北 0.75）。
 
 ```powershell
 & $py -m terrain_nav.tools.day_course_full `
@@ -126,14 +127,15 @@ $d  = 'terrain_nav/runs/competition_wood/repro'
 1. 右脚先迈登台（28 段）；
 2. 平台居中（10 轮 = 40 次换足）；
 3. 原厂策略 90° 转向；
-4. 复合坡道下行；
-5. 坡道出口后的平地直行，穿过拱洞到终点（原厂策略，0.45 m/s）。
+4. 复合坡道下行（停在拱洞中心线附近）；
+5. 原厂策略在坡底右转 90°（面向 −X）；
+6. 沿 −X 直行穿过拱洞到终点（原厂策略，0.45 m/s）。
 
-`course_full_summary.json` 里 `climb/center/turn/descent/arch` 各自给出判定；`arch` 段记录
-洞内帧数、最大中心线横偏、出口 y、最低机身高度、是否接触拱洞侧壁。验收：`passed=true`。
+`course_full_summary.json` 里 `climb/center/turn/descent/flat_turn/arch` 各自给出判定；`arch` 段记录
+洞内帧数、最大中心线横偏、出口 x、最低机身高度、是否接触拱洞侧壁。验收：`passed=true`。
 
-单次实测（2026-12-05）：登台 28/28、居中 40/40、转向 2.78°、下坡 `passed`、
-拱洞 121 帧 / 最大横向偏差 0.037 m / 无侧壁接触，整场 `passed=true`。
+单次实测（2026-12-05）：登台 28/28、居中 40/40、平台转向 2.78°、下坡 `passed`、
+坡底右转 1.07°、拱洞 124 帧 / 最大横向偏差 0.015 m / 无侧壁接触，整场 `passed=true`。
 
 整场也可以录成回放（960×540 + 64 px 信息条、25 fps、2× 回放，输出路径必须不存在）：
 
@@ -144,8 +146,8 @@ $d  = 'terrain_nav/runs/competition_wood/repro'
   --speed-factor 2
 ```
 
-本次录像 4,946 帧 / 197.8 s（仿真 395.7 s），画面按
-①登台 / ②居中 / ③转向 / ④下坡 / ⑤穿拱洞分章，并在每章末保存关键帧到
+本次录像 5,016 帧 / 200.6 s（仿真 401.3 s），画面按
+①登台 / ②居中 / ③平台转向 / ④下坡 / ⑤坡底右转 / ⑥穿拱洞分章，并在每章末保存关键帧到
 `course_full_frames/`。`--speed-factor 1` 为实时。
 
 ## 6. 已知边界

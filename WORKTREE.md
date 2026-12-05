@@ -76,3 +76,10 @@ $env:PYTHONDONTWRITEBYTECODE = '1'
 - 2026-12-05 12:26：整场录像 `runs/claude_followup_goal/course_full.mp4`
   （4,946 帧 / 197.84 s / 2× 回放 / 960×604）。`day_course_full` 新增 `--video/--speed-factor`，
   五章切换并保存 5 张关键帧；`docs/images/competition_course/` 收入登台与穿洞两张。
+- 2026-12-05 13:17：整场拱洞改为“坡底右转 90°、沿 −X 穿过”，轴线平行于入场方向。
+  `course_arch_entrance=(1.70,-3.05)`，`_arch` 恢复为只支持 X 向（移除 yaw 分支）；
+  下坡横向目标 2.80（避免右足蹭北墙端），新增 `turn_on_flat`（精调 6×、5° 兜底）。
+  整场六阶段全部通过：登台 28/28、居中 40/40、平台转向 2.78°、下坡 final (2.780,−3.029)、
+  坡底右转 1.07°（四足承重）、拱洞 124 帧 / 最大横向偏差 0.015 m / 无侧壁接触，终点 x=1.17。
+  录像 `runs/claude_followup_goal/course_turn90.mp4`（5,016 帧 / 200.6 s / 2×），
+  关键帧 6 张，`docs/images/competition_course/01_arch_exit.png` 已换新。全量测试 219 项通过。

@@ -11,7 +11,7 @@
 | `competition_arch` | 开口拱洞、顶板、侧壁和原地面 | 初始 +X，洞后 `(2.65, 0)` |
 | `competition_wood` | 楼梯 → 共享平台转向 → 复合坡道 | 初始 +X，先朝平台 `(2.75, 0)` |
 | `competition_arena` | 木质组合、拱洞、外围围挡与隔断 | 初始 +X，平地冒烟目标 `(1.2, 0)` |
-| `competition_course` | 木质组合 + 坡道出口后的拱洞跑道（南侧围挡延长） | 楼梯入口初始化，整场由 `day_course_full` 驱动 |
+| `competition_course` | 木质组合 + 坡道出口后的 X 向拱洞（坡底右转 90° 穿过） | 楼梯入口初始化，整场由 `day_course_full` 驱动 |
 
 参考目标用于查看仿真。平台转向、逐个通过障碍的约束和实际比赛路线，需在后续航段验收中验证。单一终点的导航结果无法证明机器人经过了指定障碍。
 
@@ -35,22 +35,24 @@ Python 可使用 `compile_scene(kind, SceneParams(competition=CompetitionParams(
 ## 整场（competition_course）
 
 `competition_course` 把四阶段木质链路和拱洞放进同一场地：楼梯、平台、坡道与 `competition_wood`
-相同；拱洞移到坡道出口之后的平直跑道上，洞口沿 −Y 开通，南侧围挡延长到 `y=-5.00 m` 给直行留出空间。
+相同；拱洞在坡道出口之后，轴线平行于楼梯入场方向（X），机器人下坡后右转 90°、沿 −X 穿洞。
+围挡沿用现有整场边界（北 0.75、南 −5.00、东 3.70、西 −0.80）。
 
 整场由一次初始化、一个 MuJoCo 模型连续执行：
 
 1. 右脚先迈登台（28 段）；
 2. 平台居中（10 轮 = 40 次换足）；
 3. 原厂策略 90° 转向；
-4. 复合坡道下行；
-5. 原厂策略在坡道出口后的平地直行（0.45 m/s），穿过拱洞到终点。
+4. 复合坡道下行（停在拱洞中心线附近）；
+5. 原厂策略在坡底右转 90°（面向 −X）；
+6. 沿 −X 直行穿过拱洞到终点（0.45 m/s）。
 
 ```powershell
 & $py -m terrain_nav.tools.day_course_full --summary "$runs/course_full.json"
 ```
 
-验收：`climb`、`center`、`turn`、`descent`、`arch` 各自 `passed`。`arch` 段记录洞内帧数、
-最大中心线横偏、出口 `y`、最低机身高度和是否接触拱洞侧壁。
+验收：`climb`、`center`、`turn`、`descent`、`flat_turn`、`arch` 各自 `passed`。`arch` 段记录洞内帧数、
+最大中心线横偏、出口 `x`、最低机身高度和是否接触拱洞侧壁。
 
 整场回放（960×540 + 64 px 信息条、25 fps、2× 回放）：
 
@@ -59,13 +61,13 @@ Python 可使用 `compile_scene(kind, SceneParams(competition=CompetitionParams(
   --video "$runs/course_full.mp4" --summary "$runs/course_full_video.json" --speed-factor 2
 ```
 
-本次 4,946 帧 / 197.8 s（仿真 395.7 s），按五章切换并保存 5 张关键帧。
+本次 5,016 帧 / 200.6 s（仿真 401.3 s），按六章切换并保存 6 张关键帧。
 
 ## 本次验证
 
 - 六个场景均在 MuJoCo 3.17.0 编译并执行了物理步进。射线核验了台阶高度、坡道折点与低谷、平台接缝、拱洞开口和净空、围挡高度和隔断转口。独立动态探针验证了台阶立面、斜坡、拱洞地面、顶板、侧壁和隔断的接触。全量测试 219 项通过。
 - 拱洞单项在第 177 步到达洞后目标。59 帧机身位置落在拱洞纵深范围内，最大中心线横偏约 0.073 m。完整场景的平地冒烟目标于第 79 步到达。旧 `flat`、`narrow` 分别于第 235 和 289 步到达。
-- 2026-12-05 整场 `competition_course` 一次初始化连续跑通：登台 28/28、居中 40/40、转向终端误差 2.78°、坡道下行通过；坡道出口后原厂策略直行穿过拱洞（洞内 121 帧，最大横向偏差 0.037 m，无侧壁接触，最低机身高度 0.387 m）。汇总见 `terrain_nav/runs/claude_followup_goal/course_full_summary.json`。
+- 2026-12-05 整场 `competition_course` 一次初始化连续跑通：登台 28/28、居中 40/40、平台转向终端误差 2.78°、坡道下行通过；坡底右转 90° 航向误差 1.07°、四足承重；随后沿 −X 穿过拱洞（洞内 124 帧，最大横向偏差 0.015 m，无侧壁接触，最低机身高度 0.381 m），终点 `x=1.17 m`。汇总见 `terrain_nav/runs/claude_followup_goal/course_turn90b_summary.json`。
 - 当前导航与运动策略在 250 步内均未到达楼梯和复合坡道的平台目标。楼梯最终 `x=0.851 m`，状态为 `replan`。坡道最终 `x=1.355 m`，仍处于第一段上坡。木质组合的连续越障和完整比赛路线尚未验收。
 
 ```powershell

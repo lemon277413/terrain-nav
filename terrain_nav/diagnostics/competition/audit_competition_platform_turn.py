@@ -134,6 +134,64 @@ def turn_from_state(saved, model, data, turn_rate, staged_center=False, step_len
             "passed": passed, "abort": abort, "center_stages": center_stages, "rows": rows}
 
 
+def turn_on_flat(model, data, target_yaw, turn_rate=.65, stop_error=.02, hold_s=1.4,
+                 observe_frame=None):
+    """Rotate in place on flat ground with the stock policy.
+
+    Mirrors the platform turn's turn -> turn_fine -> turn_hold phases but drops
+    the platform-specific clearance checks, so the course can turn 90 degrees
+    at the ramp exit before walking through the arch.
+    """
+    feet, ground, boxes, _ = terrain(model, data)
+    wall_ids = {i for i in range(model.ngeom) if model.geom(i).name.startswith("arch_wall")}
+    ctrl = PolicyController(model, data)
+    phase = "flat_turn"
+    phase_start = float(data.time)
+    rows = []
+    abort = None
+    for _ in range(700):
+        x, y, yaw = robot_pose(data)
+        elapsed = data.time - phase_start
+        error = float((target_yaw - yaw + np.pi) % (2 * np.pi) - np.pi)
+        if phase == "flat_turn" and abs(error) <= .15:
+            phase, phase_start = "flat_turn_fine", data.time
+        elif phase == "flat_turn_fine" and (abs(error) <= stop_error
+                                            or (elapsed >= 4. and abs(error) <= np.deg2rad(5.))):
+            phase, phase_start = "flat_turn_hold", data.time
+        elif phase == "flat_turn_hold" and elapsed >= hold_s:
+            break
+        wz = (turn_rate * float(np.sign(error)) if phase == "flat_turn" else
+              (float(np.clip(6. * error, -.5, .5)) if phase == "flat_turn_fine" else
+               (float(np.clip(4. * error, -.2, .2)) if phase == "flat_turn_hold" else 0.)))
+        ctrl.set_command(0., 0., wz)
+        contacts = foot_contacts(model, data, feet, boxes, ground)
+        rows.append({"time_s": float(data.time), "phase": phase,
+                     "pose": [float(x), float(y), float(yaw)],
+                     "yaw_error_rad": error, "speed_mps": float(np.linalg.norm(data.qvel[:3])),
+                     "yaw_rate_rad_s": float(data.qvel[5]),
+                     "contacts_loaded": [bool(c.get("top")) for c in contacts],
+                     "contacts": contacts, "command": ctrl.command.tolist(),
+                     "tilt_deg": ctrl.tilt_deg()})
+        if observe_frame is not None:
+            observe_frame(model, data, rows[-1])
+        wall_hit = any(int(c.geom[0]) in wall_ids or int(c.geom[1]) in wall_ids
+                       for c in data.contact[:data.ncon])
+        if ctrl.tilt_deg() > 35. or data.qpos[2] < .20 or wall_hit:
+            abort = "tilt_body_height_or_arch_contact"
+            break
+        ctrl.step()
+    tail = rows[-13:]
+    passed = (abort is None and len(tail) == 13 and all(
+        r["phase"] == "flat_turn_hold" and all(r["contacts_loaded"]) and r["speed_mps"] < .05
+        and abs(r["yaw_rate_rad_s"]) < .05 and abs(r["yaw_error_rad"]) < np.deg2rad(5.)
+        for r in tail))
+    return {"target_yaw_rad": float(target_yaw), "turn_rate_rad_s": turn_rate,
+            "passed": passed, "abort": abort,
+            "yaw_error_deg": (float(abs(rows[-1]["yaw_error_rad"]) * 180. / np.pi)
+                              if rows else None),
+            "rows": rows}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("arrival", type=Path)

@@ -42,9 +42,9 @@
 入口横移包线仍窄（`y=0/+0.02` 通过，其余已测偏移失败）。详见
 [COMPETITION_WOOD.md](terrain_nav/docs/COMPETITION_WOOD.md)。
 
-### competition_course：整场（楼梯 → 平台 → 坡道 → 拱洞）
+### competition_course：整场（楼梯 → 平台 → 坡道 → 坡底右转 → 拱洞）
 
-一条命令、一次初始化、一个 MuJoCo 模型连续跑完五个阶段（隔离控制器 + 原厂策略）：
+一条命令、一次初始化、一个 MuJoCo 模型连续跑完六个阶段（隔离控制器 + 原厂策略）：
 
 | 阶段 | 判定 | 结果 |
 |---|---|---|
@@ -52,12 +52,13 @@
 | 平台居中（10 轮） | 40 次换足稳定 | **40/40** |
 | 90° 转向 | 终端航向误差 | **2.78°** |
 | 复合坡道下行 | 出口停驻 | **通过** |
-| 平地穿拱洞 | 洞内 ≥20 帧、无侧壁接触 | **121 帧，最大横向偏差 0.037 m** |
+| 坡底右转 90° | 航向误差、四足承重、速度 | **1.07°** |
+| 沿 −X 穿拱洞 | 洞内 ≥20 帧、无侧壁接触 | **124 帧，最大横向偏差 0.015 m** |
 
 <table>
   <tr>
     <td><img src="terrain_nav/docs/images/competition_course/02_platform_arrival.png" width="440" alt="登台完成：28/28 段落地稳定"></td>
-    <td><img src="terrain_nav/docs/images/competition_course/01_arch_exit.png" width="440" alt="穿拱洞完成：洞内 121 帧，最大横向偏差 0.037 m"></td>
+    <td><img src="terrain_nav/docs/images/competition_course/01_arch_exit.png" width="440" alt="沿 −X 穿拱洞完成：洞内 124 帧，最大横向偏差 0.015 m"></td>
   </tr>
 </table>
 
@@ -65,8 +66,8 @@
 python -m terrain_nav.tools.day_course_full --summary terrain_nav/runs/course_full.json
 ```
 
-验收字段为 `climb / center / turn / descent / arch` 各自的 `passed`；本次全部为 `true`。
-拱洞与四阶段链路在同一个 `competition_course` 场上，拱洞位于坡道出口后的平直跑道。
+验收字段为 `climb / center / turn / descent / flat_turn / arch` 各自的 `passed`。
+拱洞在坡道出口之后，轴线平行于楼梯入场方向（X）；机器人下坡后右转 90°，沿 −X 穿洞到终点。
 
 整场录像用同一工具加 `--video`（960×540 + 64 px 信息条、25 fps、2× 回放）：
 
@@ -76,7 +77,7 @@ python -m terrain_nav.tools.day_course_full `
   --summary terrain_nav/runs/course_full_video.json --speed-factor 2
 ```
 
-本次 4,946 帧 / 197.8 s（仿真 395.7 s），约 56.5 MB，画面按五章切换并保存 5 张关键帧。
+本次 5,016 帧 / 200.6 s（仿真 401.3 s），约 57.3 MB，画面按六章切换并保存 6 张关键帧。
 录像在 `terrain_nav/runs/`，不随仓库分发。
 
 ### 完整 NavigationPipeline（每场景 500 步）
@@ -131,7 +132,7 @@ python -m terrain_nav.tools.day_course_full `
 | `competition_arch` | 比赛草模 | 拱洞与净空 |
 | `competition_wood` | 比赛草模 | 楼梯 → 平台 → 坡道组合 |
 | `competition_arena` | 比赛草模 | 拱洞 + 围挡整场 |
-| `competition_course` | 整场 | 楼梯 → 平台 → 坡道 → 坡道出口后的拱洞跑道 |
+| `competition_course` | 整场 | 楼梯 → 平台 → 坡道 → 坡底右转 → 沿 −X 穿拱洞 |
 
 ## 系统架构
 

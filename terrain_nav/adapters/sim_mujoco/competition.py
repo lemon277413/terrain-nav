@@ -44,11 +44,10 @@ class CompetitionParams:
     arch_thickness: float = 0.035
     arch_roof_segments: int = 6
     arena_arch_entrance: tuple[float, float] = (0.25, -2.60)
-    # Whole-course layout: the arch sits on the flat runway after the ramp
-    # exit, so the validated wood chain runs first and the stock policy walks
-    # through the arch at the finish.
-    course_arch_entrance: tuple[float, float] = (2.75, -3.15)
-    course_arch_yaw: float = pi / 2
+    # Whole-course layout: after the ramp the robot turns 90 degrees right and
+    # walks -X through the arch. The tunnel axis is parallel to the stair
+    # entry axis (+X); the given entrance is the west mouth.
+    course_arch_entrance: tuple[float, float] = (1.70, -3.05)
     course_fences: tuple[tuple[str, float, float, float, float, int], ...] = (
         ("north", -0.80, 0.75, 3.70, 0.75, 1),
         ("south", -0.80, -5.00, 3.70, -5.00, 1),
@@ -139,9 +138,15 @@ def _ramp(spec, p, entrance, yaw):
         _prism(spec, f"ramp_{i + 1}", outline, p.ramp_width / 2, (*entrance, 0.), yaw, WOOD)
 
 
-def _arch(spec, p, entrance, yaw=0.):
+def _arch(spec, p, entrance):
+    x = entrance[0] + p.arch_depth / 2
+    y = entrance[1]
     half_width = p.arch_width / 2
     thickness = p.arch_thickness
+    for label, sign in (("south", -1), ("north", 1)):
+        _box(spec, f"arch_wall_{label}", x, y + sign * (half_width + thickness / 2),
+             p.arch_wall_height / 2, p.arch_depth, thickness, p.arch_wall_height, ARCH)
+
     # Extend the eave panels over the side walls so the roof meets them
     # without cutting the inner width or creating an open corner.
     side_facets = p.arch_roof_segments // 2
@@ -154,23 +159,9 @@ def _arch(spec, p, entrance, yaw=0.):
         right.append((cross, height))
     right.append((half_width + thickness, p.arch_wall_height))
     points = [(-x, z) for x, z in reversed(right)] + right
-    if yaw:
-        # Opening along -Y: the given entrance is the northern end and the
-        # tunnel runs south, matching the finish runway's walking direction.
-        x, y = entrance[0], entrance[1] - p.arch_depth / 2
-        for label, sign in (("east", 1), ("west", -1)):
-            _box(spec, f"arch_wall_{label}", x + sign * (half_width + thickness / 2), y,
-                 p.arch_wall_height / 2, thickness, p.arch_depth, p.arch_wall_height, ARCH)
-        extrude_yaw = 0.
-    else:
-        x, y = entrance[0] + p.arch_depth / 2, entrance[1]
-        for label, sign in (("south", -1), ("north", 1)):
-            _box(spec, f"arch_wall_{label}", x, y + sign * (half_width + thickness / 2),
-                 p.arch_wall_height / 2, p.arch_depth, thickness, p.arch_wall_height, ARCH)
-        extrude_yaw = pi / 2
     for i, ((x0, z0), (x1, z1)) in enumerate(zip(points, points[1:])):
         outline = ((x0, z0), (x1, z1), (x1, z1 + thickness), (x0, z0 + thickness))
-        _prism(spec, f"arch_roof_{i + 1}", outline, p.arch_depth / 2, (x, y, 0.), extrude_yaw, ARCH)
+        _prism(spec, f"arch_roof_{i + 1}", outline, p.arch_depth / 2, (x, y, 0.), pi / 2, ARCH)
 
 
 def _fences(spec, p, fences=None):
@@ -206,7 +197,7 @@ def add_competition_terrain(spec: mujoco.MjSpec, kind: str, p: CompetitionParams
             _arch(spec, p, p.arena_arch_entrance)
             _fences(spec, p)
         elif kind == "competition_course":
-            _arch(spec, p, p.course_arch_entrance, yaw=p.course_arch_yaw)
+            _arch(spec, p, p.course_arch_entrance)
             _fences(spec, p, p.course_fences)
     else:
         raise ValueError(f"unknown competition scene {kind!r}")
