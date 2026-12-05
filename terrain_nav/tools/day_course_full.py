@@ -39,9 +39,9 @@ from terrain_nav.diagnostics.competition.audit_stair_roundtrip_phase1 import fir
 from terrain_nav.sim.run_sim import robot_pose
 
 SCENE = "competition_course"
-ARCH_CENTER_Y = -3.05
-ARCH_ENTRY_X = 2.60
-ARCH_EXIT_X = 1.70
+ARCH_CENTER_Y = -2.70
+ARCH_ENTRY_X = 2.24
+ARCH_EXIT_X = 1.46
 TARGET_YAW_WEST = -np.pi
 
 
@@ -95,7 +95,7 @@ def run_course(*, turn_rate=.65, descent_speed=.75, walk_speed=.45, hold_ticks=1
 
     chapter("② 平台居中")
     stages, abort = center(saved, model, data, 10, .04, True, landing_probe=True,
-                           front_x=2.76, rear_x=2.59, observe_frame=observe_frame)
+                           front_x=2.86, rear_x=2.69, observe_frame=observe_frame)
     summary["center"] = {"stages": len(stages),
                          "stable": sum(bool(s["landing_stable"]) for s in stages),
                          "abort": abort, "time_s": float(data.time)}
@@ -116,10 +116,10 @@ def run_course(*, turn_rate=.65, descent_speed=.75, walk_speed=.45, hold_ticks=1
 
     chapter("④ 复合坡道下行")
     # The 0.75 m/s descent coasts ~0.2-0.35 m after the arrival trigger, so
-    # stop short of the tunnel centreline. Keep x at 2.80: at 2.75 the right
-    # feet (x-0.16 = 2.59) graze the arch's north wall end at x=2.60.
+    # stop short of the tunnel centreline. Keep x at 2.85 (ramp centre); the
+    # arch's north wall ends at y=-2.195, clear of the descent line.
     descent = descend(saved, model, data, speed=descent_speed, hold_ticks=hold_ticks,
-                      target_y=-2.80, lateral_target=2.80, observe_frame=observe_frame)
+                      target_y=-2.45, lateral_target=2.85, observe_frame=observe_frame)
     final = descent["rows"][-1]
     summary["descent"] = {"passed": bool(descent["passed"]), "abort": descent["abort"],
                           "final_pose": final["pose"], "body_z_m": final["body_z"],
@@ -127,7 +127,7 @@ def run_course(*, turn_rate=.65, descent_speed=.75, walk_speed=.45, hold_ticks=1
     if not descent["passed"]:
         raise SystemExit(f"descent failed: {descent['abort']} final={final['pose']} "
                          f"z={final['body_z']} speed={final['speed_mps']}")
-    aligned = bool(final["pose"][0] >= 2.77 and -3.14 <= final["pose"][1] <= -2.92)
+    aligned = bool(final["pose"][0] >= 2.80 and -2.85 <= final["pose"][1] <= -2.55)
     summary["descent"]["aligned"] = aligned
     if not aligned:
         raise SystemExit(f"descent exit not aligned with the tunnel: {final['pose'][:2]}")
@@ -171,7 +171,7 @@ def run_course(*, turn_rate=.65, descent_speed=.75, walk_speed=.45, hold_ticks=1
             inside.append((float(pose[0]), float(pose[1])))
         if pose[0] < ARCH_EXIT_X - 0.05 and exit_x is None:
             exit_x = float(pose[0])
-        if pose[0] <= 1.25:
+        if pose[0] <= 1.00:
             break
         if data.qpos[2] < 0.20:
             break
@@ -194,7 +194,7 @@ def run_course(*, turn_rate=.65, descent_speed=.75, walk_speed=.45, hold_ticks=1
         "time_s": float(data.time),
         "passed": bool(len(inside) > 20 and exit_x is not None and lateral is not None
                        and lateral <= 0.20 and not wall_contacts and min_z > 0.30
-                       and final_pose[0] <= 1.35),
+                       and final_pose[0] <= 1.10),
     }
     still("6_arch_exit")
     summary["passed"] = all(summary[k]["passed"] for k in

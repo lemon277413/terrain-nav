@@ -34,9 +34,11 @@ Python 可使用 `compile_scene(kind, SceneParams(competition=CompetitionParams(
 
 ## 整场（competition_course）
 
-`competition_course` 把四阶段木质链路和拱洞放进同一场地：楼梯、平台、坡道与 `competition_wood`
-相同；拱洞在坡道出口之后，轴线平行于楼梯入场方向（X），机器人下坡后右转 90°、沿 −X 穿洞。
-围挡沿用现有整场边界（北 0.75、南 −5.00、东 3.70、西 −0.80）。
+`competition_course` 按 2026-12-05 的现场实测重建（`CompetitionParams.course`）：场地 4.0×4.0 m
+（围挡内空），楼梯 3 级（抬升 80/85/80，平台顶 320；踏面 140、净宽 1200），平台 1.2×1.2
+（北、西两条边与围挡内表面贴合），复合坡道宽 1200、水平总长 1489.65 mm（折点见 `CourseParams`），
+拱洞内宽 940、顶高 900、直墙 600、洞深 780、圆拱近似（平顶宽 0，8 段折面，板厚沿用 35 mm）。
+拱洞在坡道出口之后，轴线平行于楼梯入场方向，机器人下坡后右转 90°、沿 −X 穿洞。
 
 整场由一次初始化、一个 MuJoCo 模型连续执行：
 

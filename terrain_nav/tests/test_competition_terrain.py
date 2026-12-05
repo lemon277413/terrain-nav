@@ -58,8 +58,7 @@ def test_stairs_count_includes_platform_and_depth_is_configurable():
     assert hit == (pytest.approx(.15), "stair_1")
 
 
-@pytest.mark.parametrize("kind", ("competition_ramp", "competition_wood", "competition_arena",
-                                  "competition_course"))
+@pytest.mark.parametrize("kind", ("competition_ramp", "competition_wood", "competition_arena"))
 def test_ramp_keeps_fold_heights_and_connects_to_one_platform(kind):
     p = CompetitionParams()
     model, data = _load(_terrain_spec(kind, p))
@@ -90,30 +89,46 @@ def test_arch_has_open_ends_original_floor_and_roof_clearance():
     assert _ray(model, data, (1.45, 0., .25), (0., 1., 0.)) == (pytest.approx(.45), "arch_wall_north")
 
 
+def test_course_stairs_and_ramp_follow_measured_profile():
+    p = CompetitionParams()
+    c = p.course
+    model, data = _load(_terrain_spec("competition_course", p))
+    # Uneven risers: 80 / 165 / 245 below the 320 platform.
+    for x, top, name in ((1.90, .080, "stair_1"), (2.04, .165, "stair_2"),
+                         (2.18, .245, "stair_3"), (2.30, .320, "competition_platform")):
+        assert _height(model, data, x, 0.) == (pytest.approx(top), name)
+    # Measured compound-ramp profile from the low entrance at y=-2.08965.
+    profile = ((0., 0.), *c.ramp_knots, (c.ramp_length, c.platform_height))
+    ramp_y = -c.platform_size[1] / 2 - c.ramp_length
+    for s in (0.001, .202, .404, .55, .724, .836, .95, 1.051, 1.25, 1.42, 1.489, 1.48965):
+        expected = np.interp(s, *zip(*profile))
+        for lateral in (-.49, 0., .49):
+            assert _height(model, data, 2.85 + lateral, ramp_y + s)[0] == (
+                pytest.approx(expected, abs=2e-6))
+
+
 def test_course_arch_is_parallel_to_the_entry_axis():
     p = CompetitionParams()
+    c = p.course
     model, data = _load(_terrain_spec("competition_course", p))
-    cx = p.course_arch_entrance[0] + p.arch_depth / 2
-    cy = p.course_arch_entrance[1]
+    cx = c.arch_entrance[0] + c.arch_depth / 2
+    cy = c.arch_entrance[1]
     # Side walls stand north/south of the X tunnel, not across it.
     assert _ray(model, data, (cx, cy, .25), (0., 1., 0.)) == (
-        pytest.approx(.45), "arch_wall_north")
+        pytest.approx(.47), "arch_wall_north")
     assert _ray(model, data, (cx, cy, .25), (0., -1., 0.)) == (
-        pytest.approx(.45), "arch_wall_south")
-    # Roof clearance and both mouths open: the rays cross the tunnel and hit
-    # the far fences instead of an end wall.
-    roof, roof_name = _ray(model, data, (cx, cy, .10), (0., 0., 1.))
-    assert roof == pytest.approx(.75, abs=2e-6) and roof_name.startswith("arch_roof_")
+        pytest.approx(.47), "arch_wall_south")
+    # Round-arch crown at 0.90 m. Sample off the crown seam (the roof_5/6
+    # shared edge): a ray exactly on the seam can miss the mesh.
+    roof, roof_name = _ray(model, data, (cx, cy + .06, .10), (0., 0., 1.))
+    assert roof == pytest.approx(.795, abs=.002) and roof_name.startswith("arch_roof_")
     assert _ray(model, data, (cx, cy, .30), (1., 0., 0.)) == (
-        pytest.approx(1.5375), "fence_east")
+        pytest.approx(1.60), "fence_east")
     assert _ray(model, data, (cx, cy, .30), (-1., 0., 0.)) == (
-        pytest.approx(2.9375), "fence_west")
-    # The north wall stays at least 0.10 m clear of the ramp's south edge.
-    assert cy + p.arch_width / 2 + p.arch_thickness <= -2.45 - 0.10
-    assert _ray(model, data, (2.40, -2.50, 1.0), (0., 0., -1.)) == (
-        pytest.approx(1.0), "ground")
-    assert _ray(model, data, (2.40, -2.50, .25), (0., -1., 0.)) == (
-        pytest.approx(.065), "arch_wall_north")
+        pytest.approx(2.40), "fence_west")
+    # The north wall stays south of the ramp's low end.
+    assert cy + c.arch_width / 2 + c.arch_thickness < (
+        -c.platform_size[1] / 2 - c.ramp_length)
 
 
 def test_arena_divider_turning_gap_and_variable_fence_height():

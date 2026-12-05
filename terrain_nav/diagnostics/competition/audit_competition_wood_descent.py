@@ -99,9 +99,9 @@ def descend(saved, model, data, speed=.45, steps=500, target_y=-2.55, hold_ticks
     tail = rows[-13:]
     final = rows[-1]
     passed = (abort is None and arrival is not None and final["pose"][1] <= target_y + .05
-              and final["body_z"] < .50 and abs(final["pose"][0] - 2.75) < .45
+              and final["body_z"] < .50 and abs(final["pose"][0] - lateral_target) < .45
               and len(tail) == 13 and all(r["tilt_deg"] < 35. and r["speed_mps"] < .05 for r in tail))
-    return {"scene": "competition_wood", "speed": speed, "passed": passed,
+    return {"scene": saved["scene"], "speed": speed, "passed": passed,
             "abort": abort, "arrival_tick": arrival, "rows": rows}
 
 
